@@ -8,27 +8,22 @@
 #include "kernel/memlayout.h"
 #include "kernel/riscv.h"
 
-//
-// Tests xv6 system calls.  usertests without arguments runs them all
-// and usertests <name> runs <name> test. The test runner creates for
-// each test a process and based on the exit status of the process,
-// the test runner reports "OK" or "FAILED".  Some tests result in
-// kernel printing usertrap messages, which can be ignored if test
-// prints "OK".
-//
+// xv6 시스템 호출의 동작과 오류 처리를 검사한다. 인자가 없으면 전체를,
+// usertests 이름 형식으로 실행하면 해당 검사만 수행한다.
+// 각 검사는 별도 자식에서 실행한다.
+// 부모가 종료 상태를 보고 OK 또는 FAILED를 출력한다.
+// 잘못된 접근을 의도한 검사에서는 커널이 usertrap 메시지를
+// 출력해도 최종 결과가 OK일 수 있다.
 
 #define BUFSZ ((MAXOPBLOCKS + 2) * BSIZE)
 
 char buf[BUFSZ];
 
-//
-// Section with tests that run fairly quickly.  Use -q if you want to
-// run just those.  Without -q usertests also runs the ones that take a
-// fair amount of time.
-//
+// 빠른 검사 모음이다. -q를 주면 이 목록만 실행하고
+// 시간이 오래 걸리는 검사는 건너뛴다.
 
-// what if you pass ridiculous pointers to system calls
-// that read user memory with copyin?
+// 파일, 콘솔, 파이프에 쓸 때 커널이 읽을 수 없는 사용자 버퍼를 넘긴다.
+// copyin이 거부한 주소에서 데이터를 가져온 것으로 보고하면 안 된다.
 void
 copyin(char *s)
 {
@@ -73,8 +68,9 @@ copyin(char *s)
   }
 }
 
-// what if you pass ridiculous pointers to system calls
-// that write user memory with copyout?
+// 파일과 파이프를 읽을 때 쓰기 권한이 없거나
+// 매핑되지 않은 주소를 목적지로 넘긴다.
+// copyout이 그 주소에 데이터를 썼다고 보고하면 실패다.
 void
 copyout(char *s)
 {
@@ -117,7 +113,7 @@ copyout(char *s)
   }
 }
 
-// what if you pass ridiculous string pointers to system calls?
+// 문자열을 받는 시스템 호출이 잘못된 사용자 포인터를 거부하는지 확인한다.
 void
 copyinstr1(char *s)
 {
@@ -135,9 +131,8 @@ copyinstr1(char *s)
   }
 }
 
-// what if a string system call argument is exactly the size
-// of the kernel buffer it is copied into, so that the null
-// would fall just beyond the end of the kernel buffer?
+// 문자열 본문만으로 커널 버퍼가 꽉 차면 끝의 널 문자까지 복사할 수 없다.
+// 이때 잘린 이름이나 인자를 받아들이지 않고 요청을 거부해야 한다.
 void
 copyinstr2(char *s)
 {
@@ -188,7 +183,7 @@ copyinstr2(char *s)
       printf("exec(echo, BIG) returned %d, not -1\n", fd);
       exit(1);
     }
-    exit(747); // OK
+    exit(747); // 예상대로 exec가 실패했음을 부모에게 알리는 값
   }
 
   int st = 0;
@@ -199,7 +194,8 @@ copyinstr2(char *s)
   }
 }
 
-// what if a string argument crosses over the end of last user page?
+// 마지막 사용자 페이지가 끝날 때까지 널 문자가 없는
+// 문자열을 커널이 거부하는지 확인한다.
 void
 copyinstr3(char *s)
 {
@@ -243,8 +239,7 @@ copyinstr3(char *s)
   }
 }
 
-// See if the kernel refuses to read/write user memory that the
-// application doesn't have anymore, because it returned it.
+// sbrk로 반환한 영역은 더 이상 파일 입출력의 원본이나 목적지가 될 수 없다.
 void
 rwsbrk(char *s)
 {
@@ -290,7 +285,9 @@ rwsbrk(char *s)
   exit(0);
 }
 
-// test O_TRUNC.
+// O_TRUNC로 파일을 비우면 기존 디스크립터에서도 새 크기가 보여야 한다.
+// 다만 각자 열 때 얻은 오프셋은 유지되므로 다시 쓴 뒤
+// 읽히는 길이는 다를 수 있다.
 void
 truncate1(char *s)
 {
@@ -346,10 +343,8 @@ truncate1(char *s)
   close(fd3);
 }
 
-// write to an open FD whose file has just been truncated.
-// this causes a write at an offset beyond the end of the file.
-// such writes fail on xv6 (unlike POSIX) but at least
-// they don't crash.
+// 다른 디스크립터가 파일을 비워 기존 오프셋이 파일 끝을 넘어간 상황이다.
+// xv6는 이 위치에서 쓰면 오류를 반환해야 하며 커널은 계속 동작해야 한다.
 void
 truncate2(char *s)
 {
@@ -371,6 +366,8 @@ truncate2(char *s)
   close(fd2);
 }
 
+// 한 프로세스가 읽고 쓰는 동안 다른 프로세스가 같은 파일을
+// 반복해서 비워도 안전한지 검사한다.
 void
 truncate3(char *s)
 {
@@ -424,7 +421,8 @@ truncate3(char *s)
   exit(xstatus);
 }
 
-// does chdir() call iput(p->cwd) in a transaction?
+// 현재 디렉터리의 이름을 지우고 이동한다.
+// chdir의 마지막 iput은 트랜잭션 안에서 실행돼야 한다.
 void
 iputtest(char *s)
 {
@@ -446,7 +444,8 @@ iputtest(char *s)
   }
 }
 
-// does exit() call iput(p->cwd) in a transaction?
+// 이름이 지워진 작업 디렉터리의 마지막 참조를 exit가
+// 트랜잭션 안에서 놓는지 확인한다.
 void
 exitiputtest(char *s)
 {
@@ -476,17 +475,11 @@ exitiputtest(char *s)
   exit(xstatus);
 }
 
-// does the error path in open() for attempt to write a
-// directory call iput() in a transaction?
-// needs a hacked kernel that pauses just after the namei()
-// call in sys_open():
-//    if((ip = namei(path)) == 0)
-//      return -1;
-//    {
-//      int i;
-//      for(i = 0; i < 10000; i++)
-//        yield();
-//    }
+// 디렉터리를 쓰기 모드로 열다 실패할 때도 마지막
+// iput은 트랜잭션 안에 있어야 한다.
+// 부모가 디렉터리 이름을 지우는 시점과 자식의 open이 겹쳐야 이 경로가 드러난다.
+// 원본이 제안하는 재현 방법은 sys_open의 namei 직후 yield()를 10,000번 호출해
+// 두 동작이 겹치기 쉬워지도록 하는 것이다. 기본 커널에는 그 지연이 없다.
 void
 openiputtest(char *s)
 {
@@ -518,8 +511,9 @@ openiputtest(char *s)
   exit(xstatus);
 }
 
-// simple file system tests
+// 기본 파일 시스템 검사
 
+// 존재하는 파일과 없는 경로를 열어 성공과 실패를 구분한다.
 void
 opentest(char *s)
 {
@@ -538,6 +532,7 @@ opentest(char *s)
   }
 }
 
+// 짧은 쓰기를 반복한 뒤 파일을 처음부터 읽어 누적된 크기를 확인한다.
 void
 writetest(char *s)
 {
@@ -579,6 +574,8 @@ writetest(char *s)
   }
 }
 
+// 각 블록에 순번을 넣고 다시 읽어 직접 블록과 간접 블록의
+// 경계를 넘어도 순서가 맞는지 검사한다.
 void
 writebig(char *s)
 {
@@ -632,7 +629,7 @@ writebig(char *s)
   }
 }
 
-// many creates, followed by unlink test
+// 파일 여러 개를 만들고 지우면서 디렉터리 항목 할당과 회수를 반복한다.
 void
 createtest(char *s)
 {
@@ -655,6 +652,7 @@ createtest(char *s)
   }
 }
 
+// 디렉터리를 만들고 그 안으로 이동했다가 부모로 돌아와 삭제한다.
 void
 dirtest(char *s)
 {
@@ -679,6 +677,8 @@ dirtest(char *s)
   }
 }
 
+// 자식의 표준 출력을 파일로 돌리고 echo를 실행한다. 부모가 결과를 읽어
+// exec 이후에도 디스크립터가 유지되고 인자가 제대로 전달됐는지 확인한다.
 void
 exectest(char *s)
 {
@@ -712,7 +712,7 @@ exectest(char *s)
       fprintf(errfd, "%s: exec echo failed\n", s);
       exit(1);
     }
-    // won't get to here
+    // exec가 성공하면 자식은 echo로 교체되므로 여기에 도달하지 않는다.
   }
   if (wait(&xstatus) != pid) {
     printf("%s: wait failed!\n", s);
@@ -740,7 +740,8 @@ exectest(char *s)
   }
 }
 
-// A zero-length pipe read must not wait for data or consume any.
+// 길이 0인 파이프 읽기는 기다리지 않고 0을 반환해야 한다.
+// 목적지와 파이프 내용도 그대로여야 한다.
 static void
 pipezeroread(char *s)
 {
@@ -751,11 +752,12 @@ pipezeroread(char *s)
     printf("%s: pipe failed\n", s);
     exit(1);
   }
-  // Keep the write end open so an empty pipe is not at EOF.
+  // 쓰기 끝을 열어 두어 빈 파이프에서 EOF 때문에 즉시 반환하는 경우를 배제한다.
   if (read(fds[0], &c, 0) != 0 || c != 'z') {
     printf("%s: zero-length read on empty pipe failed\n", s);
     exit(1);
   }
+  // 한 바이트를 넣고 길이 0으로 읽은 뒤에도 같은 바이트가 남아 있어야 한다.
   if (write(fds[1], "x", 1) != 1 || read(fds[0], &c, 0) != 0 || c != 'z' ||
       read(fds[0], &c, 1) != 1 || c != 'x') {
     printf("%s: zero-length read consumed data\n", s);
@@ -765,6 +767,8 @@ pipezeroread(char *s)
   close(fds[1]);
 }
 
+// 읽기 검사와 제한 시간을 재는 자식을 함께 실행한다.
+// 타이머가 먼저 끝나면 읽기가 멈춘 것이다.
 void
 pipezero(char *s)
 {
@@ -789,7 +793,7 @@ pipezero(char *s)
     exit(0);
   }
 
-  // Reap both children, even if the reader blocks indefinitely.
+  // 읽기가 무기한 대기하더라도 남은 자식을 끝내고 두 자식 모두 회수한다.
   pid = wait(&status);
   if (pid == timer) {
     kill(reader);
@@ -803,7 +807,8 @@ pipezero(char *s)
     exit(1);
 }
 
-// simple fork and pipe read/write
+// fork로 파이프를 공유하고 서로 다른 크기로 쓰고 읽어도 바이트
+// 순서와 총량이 유지되는지 본다.
 
 void
 pipe1(char *s)
@@ -858,7 +863,7 @@ pipe1(char *s)
   }
 }
 
-// test if child is killed (status = -1)
+// kill로 종료된 자식의 상태가 wait를 통해 -1로 전달되는지 확인한다.
 void
 killstatus(char *s)
 {
@@ -887,7 +892,7 @@ killstatus(char *s)
   exit(0);
 }
 
-// test that kill on unused process 0 doesn't set the killed flag
+// PID 0에 대한 kill이 비어 있는 프로세스 칸에 종료 표시를 남기면 안 된다.
 void
 killzero(char *s)
 {
@@ -914,7 +919,9 @@ killzero(char *s)
   exit(0);
 }
 
-// meant to be run w/ at most two CPUs
+// 바쁜 반복문이 CPU를 차지해도 선점 덕분에 다른
+// 자식이 파이프에 쓸 수 있어야 한다.
+// 이 상황을 만들려면 CPU를 두 개 이하로 설정하는 것이 좋다.
 void
 preempt(char *s)
 {
@@ -970,7 +977,8 @@ preempt(char *s)
   wait(0);
 }
 
-// try to find any races between exit and wait
+// 자식의 exit와 부모의 wait가 어느 순서로 실행돼도 PID와
+// 종료 상태를 정확히 회수해야 한다.
 void
 exitwait(char *s)
 {
@@ -998,9 +1006,8 @@ exitwait(char *s)
   }
 }
 
-// try to find races in the reparenting
-// code that handles a parent exiting
-// when it still has live children.
+// 아직 살아 있는 자식을 두고 부모가 종료할 때 init으로 부모
+// 관계를 옮기는 과정의 경쟁을 검사한다.
 void
 reparent(char *s)
 {
@@ -1028,7 +1035,7 @@ reparent(char *s)
   exit(0);
 }
 
-// what if two children exit() at the same time?
+// 두 자식이 거의 동시에 종료해도 부모가 각각 한 번씩 회수할 수 있는지 확인한다.
 void
 twochildren(char *s)
 {
@@ -1056,7 +1063,8 @@ twochildren(char *s)
   }
 }
 
-// concurrent forks to try to expose locking bugs.
+// 여러 프로세스가 동시에 fork와 wait를 반복해
+// 프로세스 테이블의 잠금 오류를 찾는다.
 void
 forkfork(char *s)
 {
@@ -1093,6 +1101,9 @@ forkfork(char *s)
   }
 }
 
+// 자식과 그 자손이 계속 fork한다.
+// 자원 부족이나 시간 제한에 이르면 stopforking 파일을 만들어
+// 모든 프로세스에 반복을 끝내라고 알린다.
 void
 forkforkfork(char *s)
 {
@@ -1117,17 +1128,15 @@ forkforkfork(char *s)
     exit(0);
   }
 
-  pause(20); // two seconds
+  pause(20); // 약 2초 뒤 생성 중단을 요청한다.
   close(open("stopforking", O_CREATE | O_RDWR));
   wait(0);
-  pause(10); // one second
+  pause(10); // 남은 자손에게 약 1초의 정리 시간을 준다.
 }
 
-// regression test. does reparent() violate the parent-then-child
-// locking order when giving away a child to init, so that exit()
-// deadlocks against init's wait()? also used to trigger a "panic:
-// release" due to exit() releasing a different p->parent->lock than
-// it acquired.
+// 여러 세대가 잇달아 종료해도 부모 변경과 init의 wait가
+// 교착 상태에 빠지지 않아야 한다.
+// 과거에는 부모가 바뀌면서 획득한 잠금과 해제한 잠금이 달라지는 문제도 있었다.
 void
 reparent2(char *s)
 {
@@ -1148,7 +1157,8 @@ reparent2(char *s)
   exit(0);
 }
 
-// allocate all mem, free it, and allocate again
+// 메모리를 소진할 때까지 할당하고 모두 해제한 뒤
+// 다시 할당할 수 있는지 확인한다.
 void
 mem(char *s)
 {
@@ -1177,18 +1187,18 @@ mem(char *s)
     int xstatus;
     wait(&xstatus);
     if (xstatus == -1) {
-      // probably page fault, so might be lazy lab,
-      // so OK.
+      // 지연 할당 실습에서는 페이지 폴트로 자식이 종료될
+      // 수도 있어 이 결과도 허용한다.
       exit(0);
     }
     exit(xstatus);
   }
 }
 
-// More file system tests
+// 파일 시스템의 동시 접근과 경계 조건 검사
 
-// two processes write to the same file descriptor
-// is the offset shared? does inode locking work?
+// fork로 공유한 파일에 부모와 자식이 서로 다른 문자를 쓴다.
+// 각 문자의 개수로 오프셋이 공유되고 쓰기가 서로를 덮어쓰지 않았는지 확인한다.
 void
 sharedfd(char *s)
 {
@@ -1244,8 +1254,8 @@ sharedfd(char *s)
   }
 }
 
-// four processes write different files at the same
-// time, to test block allocation.
+// 네 프로세스가 서로 다른 파일에 동시에 쓴다.
+// 각 파일의 고유한 값으로 블록 할당이 겹쳤는지 확인한다.
 void
 fourfiles(char *s)
 {
@@ -1311,7 +1321,8 @@ fourfiles(char *s)
   }
 }
 
-// four processes create and delete different files in same directory
+// 네 프로세스가 같은 디렉터리에서 서로 다른 이름을 만들고 지운 뒤
+// 남은 항목을 확인한다.
 void
 createdelete(char *s)
 {
@@ -1383,7 +1394,8 @@ createdelete(char *s)
   }
 }
 
-// can I unlink a file and still read it?
+// 파일 이름을 지우고 같은 이름으로 새 파일을 만들어도 기존
+// 디스크립터는 예전 파일에 접근해야 한다.
 void
 unlinkread(char *s)
 {
@@ -1428,6 +1440,8 @@ unlinkread(char *s)
   unlink("unlinkread");
 }
 
+// 하드 링크를 만든 뒤 원래 이름을 지워도 다른 이름으로
+// 같은 내용을 읽을 수 있어야 한다.
 void
 linktest(char *s)
 {
@@ -1487,7 +1501,8 @@ linktest(char *s)
   }
 }
 
-// test concurrent create/link/unlink of the same file
+// 같은 이름에 대한 생성, 링크, 삭제가 겹쳐도 디렉터리에
+// 중복 항목이 남지 않는지 확인한다.
 void
 concreate(char *s)
 {
@@ -1584,8 +1599,8 @@ concreate(char *s)
   }
 }
 
-// another concurrent link/unlink/create test,
-// to look for deadlocks.
+// 두 프로세스가 생성, 링크, 삭제를 서로 다른 순서로 반복해
+// 잠금 순서에 따른 교착 상태를 검사한다.
 void
 linkunlink(char *s)
 {
@@ -1616,6 +1631,8 @@ linkunlink(char *s)
     exit(0);
 }
 
+// 중첩된 디렉터리를 만들어 .. 경로와 하드 링크를 검사하고
+// 잘못된 생성·삭제 요청이 거부되는지 본다.
 void
 subdir(char *s)
 {
@@ -1795,7 +1812,8 @@ subdir(char *s)
   }
 }
 
-// test writes that are larger than the log.
+// 한 연산에 예약한 로그 크기보다 큰 쓰기도 내부에서
+// 나누어 끝까지 처리해야 한다.
 void
 bigwrite(char *s)
 {
@@ -1821,6 +1839,8 @@ bigwrite(char *s)
   }
 }
 
+// 쓸 때와 다른 크기로 파일을 다시 읽어 블록 경계에
+// 걸친 데이터와 파일 끝을 확인한다.
 void
 bigfile(char *s)
 {
@@ -1874,12 +1894,13 @@ bigfile(char *s)
   unlink("bigfile.dat");
 }
 
+// 14바이트를 넘는 이름이 앞 14바이트만 같은 이름과 어떻게 비교되는지 확인한다.
 void
 fourteen(char *s)
 {
   int fd;
 
-  // DIRSIZ is 14.
+  // 디렉터리 항목의 이름 필드 DIRSIZ는 14바이트다.
 
   if (mkdir("12345678901234") != 0) {
     printf("%s: mkdir 12345678901234 failed\n", s);
@@ -1912,7 +1933,7 @@ fourteen(char *s)
     exit(1);
   }
 
-  // clean up
+  // 가장 안쪽 이름부터 지워 디렉터리를 비운다.
   unlink("123456789012345/12345678901234");
   unlink("12345678901234/12345678901234");
   unlink("12345678901234/12345678901234/12345678901234");
@@ -1921,6 +1942,7 @@ fourteen(char *s)
   unlink("12345678901234");
 }
 
+// 상대 경로에 들어 있는 경우까지 포함해 .과 ..의 삭제가 거부돼야 한다.
 void
 rmdot(char *s)
 {
@@ -1958,6 +1980,8 @@ rmdot(char *s)
   }
 }
 
+// 일반 파일을 디렉터리처럼 탐색하거나 디렉터리에 파일처럼
+// 쓰는 요청은 실패해야 한다.
 void
 dirfile(char *s)
 {
@@ -2013,8 +2037,8 @@ dirfile(char *s)
   close(fd);
 }
 
-// test that iput() is called at the end of _namei().
-// also tests empty file names.
+// 빈 경로와 실패하는 경로 탐색을 반복한다.
+// 참조를 놓치면 메모리의 아이노드 칸이 고갈된다.
 void
 iref(char *s)
 {
@@ -2041,7 +2065,7 @@ iref(char *s)
     unlink("xx");
   }
 
-  // clean up
+  // 작업 디렉터리를 한 단계씩 거슬러 올라가며 만든 항목을 지운다.
   for (i = 0; i < NINODE + 1; i++) {
     chdir("..");
     unlink("irefd");
@@ -2050,9 +2074,10 @@ iref(char *s)
   chdir("/");
 }
 
-// test that fork fails gracefully
-// the forktest binary also does this, but it runs out of proc entries first.
-// inside the bigger usertests binary, we run out of memory first.
+// 더 이상 fork할 자원이 없을 때 오류를 반환하고
+// 기존 자식은 모두 회수할 수 있어야 한다.
+// 작은 forktest와 달리 usertests 자체의 메모리
+// 사용량도 자식 수를 제한할 수 있다.
 void
 forktest(char *s)
 {
@@ -2090,6 +2115,7 @@ forktest(char *s)
   }
 }
 
+// 과도한 확장 요청의 실패 처리와 한 바이트 단위의 힙 끝 주소 변화를 검사한다.
 void
 sbrkbasic(char *s)
 {
@@ -2097,7 +2123,7 @@ sbrkbasic(char *s)
   int i, pid, xstatus;
   char *c, *a, *b;
 
-  // does sbrk() return the expected failure value?
+  // 사용 가능한 메모리보다 큰 요청이 올바른 실패 값으로 돌아오는지 확인한다.
   pid = fork();
   if (pid < 0) {
     printf("fork failed in sbrkbasic\n");
@@ -2106,7 +2132,7 @@ sbrkbasic(char *s)
   if (pid == 0) {
     a = sbrk(TOOMUCH);
     if (a == (char *)SBRK_ERROR) {
-      // it's OK if this fails.
+      // 할당 단계에서 실패해도 예상한 결과다.
       exit(0);
     }
 
@@ -2114,9 +2140,9 @@ sbrkbasic(char *s)
       *b = 99;
     }
 
-    // we should not get here! either sbrk(TOOMUCH)
-    // should have failed, or (with lazy allocation)
-    // a pagefault should have killed this process.
+    // 즉시 할당이면 요청이 거부되고, 지연 할당이면
+    // 실제 접근 중 자식이 종료돼야 한다.
+    // 전체를 쓴 뒤 여기까지 왔다면 두 경우 모두에 해당하지 않는다.
     exit(1);
   }
 
@@ -2126,7 +2152,7 @@ sbrkbasic(char *s)
     exit(1);
   }
 
-  // can one sbrk() less than a page?
+  // 한 페이지보다 작은 1바이트 단위로 늘려도 직전의 힙 끝 주소를 반환해야 한다.
   a = sbrk(0);
   for (i = 0; i < 5000; i++) {
     b = sbrk(1);
@@ -2154,6 +2180,8 @@ sbrkbasic(char *s)
   exit(xstatus);
 }
 
+// 크게 늘린 힙의 마지막 페이지를 반환했다가 다시
+// 받아 주소와 초기 내용을 검사한다.
 void
 sbrkmuch(char *s)
 {
@@ -2163,7 +2191,7 @@ sbrkmuch(char *s)
 
   oldbrk = sbrk(0);
 
-  // can one grow address space to something big?
+  // 큰 영역을 확보한 뒤 마지막 바이트까지 쓸 수 있는지 확인한다.
   a = sbrk(0);
   amt = BIG - (uint64)a;
   p = sbrk(amt);
@@ -2176,7 +2204,7 @@ sbrkmuch(char *s)
   lastaddr = (char *)(BIG - 1);
   *lastaddr = 99;
 
-  // can one de-allocate?
+  // 한 페이지를 반납한 뒤 힙 끝 주소가 그만큼 줄어야 한다.
   a = sbrk(0);
   c = sbrk(-PGSIZE);
   if (c == (char *)SBRK_ERROR) {
@@ -2190,7 +2218,7 @@ sbrkmuch(char *s)
     exit(1);
   }
 
-  // can one re-allocate that page?
+  // 방금 반납한 범위를 다시 요청한다.
   a = sbrk(0);
   c = sbrk(PGSIZE);
   if (c != a || sbrk(0) != a + PGSIZE) {
@@ -2198,7 +2226,7 @@ sbrkmuch(char *s)
     exit(1);
   }
   if (*lastaddr == 99) {
-    // should be zero
+    // 새 페이지에 이전 내용이 남지 않아야 한다.
     printf("%s: sbrk de-allocation didn't really deallocate\n", s);
     exit(1);
   }
@@ -2211,7 +2239,7 @@ sbrkmuch(char *s)
   }
 }
 
-// can we read the kernel's memory?
+// 사용자 모드에서 커널 메모리 읽기를 시도한 자식은 커널에 의해 종료돼야 한다.
 void
 kernmem(char *s)
 {
@@ -2230,12 +2258,12 @@ kernmem(char *s)
     }
     int xstatus;
     wait(&xstatus);
-    if (xstatus != -1) // did kernel kill child?
+    if (xstatus != -1) // 강제 종료된 자식의 상태는 -1이다.
       exit(1);
   }
 }
 
-// user code should not be able to write to addresses above MAXVA.
+// MAXVA부터 더 높은 비트의 주소까지 사용자 모드의 쓰기가 차단되는지 확인한다.
 void
 MAXVAplus(char *s)
 {
@@ -2254,13 +2282,13 @@ MAXVAplus(char *s)
     }
     int xstatus;
     wait(&xstatus);
-    if (xstatus != -1) // did kernel kill child?
+    if (xstatus != -1) // 잘못된 쓰기가 성공하거나 정상 종료하면 실패다.
       exit(1);
   }
 }
 
-// if we run the system out of memory, does it clean up the last
-// failed allocation?
+// 물리 메모리를 소진시킨다. 할당 도중 실패했다면
+// 앞서 확보한 페이지까지 회수해야 한다.
 void
 sbrkfail(char *s)
 {
@@ -2280,12 +2308,12 @@ sbrkfail(char *s)
   }
   for (i = 0; i < sizeof(pids) / sizeof(pids[0]); i++) {
     if ((pids[i] = fork()) == 0) {
-      // allocate a lot of memory
+      // 자식마다 큰 영역을 확보해 남은 메모리를 줄인다.
       if (sbrk(BIG - (uint64)sbrk(0)) == (char *)SBRK_ERROR)
         write(fds[1], "0", 1);
       else
         write(fds[1], "1", 1);
-      // sit around until killed
+      // 부모가 종료를 요청할 때까지 할당한 메모리를 유지한다.
       for (;;)
         pause(1000);
     }
@@ -2299,8 +2327,8 @@ sbrkfail(char *s)
     printf("%s: no allocation failed; allocate more?\n", s);
   }
 
-  // if those failed allocations freed up the pages they did allocate,
-  // we'll be able to allocate here
+  // 앞선 실패 경로에서 부분적으로 확보한 페이지를 반환했다면
+  // 이 요청은 성공할 수 있다.
   c = sbrk(PGSIZE);
   for (i = 0; i < sizeof(pids) / sizeof(pids[0]); i++) {
     if (pids[i] == -1)
@@ -2313,14 +2341,14 @@ sbrkfail(char *s)
     exit(1);
   }
 
-  // test running fork with the above allocated page
+  // 위에서 얻은 페이지가 있는 상태로 fork를 시도한다.
   pid = fork();
   if (pid < 0) {
     printf("%s: fork failed\n", s);
     exit(1);
   }
   if (pid == 0) {
-    // allocate a lot of memory. this should produce an error
+    // 남은 메모리보다 큰 요청으로 실패 경로를 다시 실행한다.
     a = sbrk(10 * BIG);
     if (a == (char *)SBRK_ERROR) {
       exit(0);
@@ -2333,7 +2361,7 @@ sbrkfail(char *s)
     exit(1);
 }
 
-// test reads/writes from/to allocated memory
+// 새로 할당한 메모리를 시스템 호출의 입력과 출력 버퍼로 사용할 수 있어야 한다.
 void
 sbrkarg(char *s)
 {
@@ -2353,7 +2381,7 @@ sbrkarg(char *s)
   }
   close(fd);
 
-  // test writes to allocated memory
+  // 커널이 결과를 새 영역에 쓸 수 있는지 확인한다.
   a = sbrk(PGSIZE);
   if (pipe((int *)a) != 0) {
     printf("%s: pipe() failed\n", s);
@@ -2361,6 +2389,8 @@ sbrkarg(char *s)
   }
 }
 
+// 여러 페이지의 시작 주소를 문자열 인자로 넘겨도 없는
+// 파일에 대한 link는 실패해야 한다.
 void
 validatetest(char *s)
 {
@@ -2369,7 +2399,7 @@ validatetest(char *s)
 
   hi = 1100 * 1024;
   for (p = 0; p <= (uint)hi; p += PGSIZE) {
-    // try to crash the kernel by passing in a bad string pointer
+    // 매핑되지 않았거나 문자열로 쓸 수 없는 주소를 포함한다.
     if (link("nosuchfile", (char *)p) != -1) {
       printf("%s: link should not succeed\n", s);
       exit(1);
@@ -2377,7 +2407,7 @@ validatetest(char *s)
   }
 }
 
-// does uninitialized data start out zero?
+// 초기값을 지정하지 않은 전역 변수(BSS)는 프로그램 시작 때 모두 0이어야 한다.
 char uninit[10000];
 void
 bsstest(char *s)
@@ -2392,9 +2422,8 @@ bsstest(char *s)
   }
 }
 
-// does exec return an error if the arguments
-// are larger than a page? or does it write
-// below the stack and wreck the instructions/data?
+// exec 인자가 사용자 스택에 다 들어가지 않으면 스택 아래의 코드나 데이터를
+// 덮어쓰지 말고 오류를 반환해야 한다.
 void
 bigargtest(char *s)
 {
@@ -2411,8 +2440,8 @@ bigargtest(char *s)
     for (i = 0; i < MAXARG - 1; i++)
       args[i] = big;
     args[MAXARG - 1] = 0;
-    // this exec() should fail (and return) because the
-    // arguments are too large.
+    // exec가 예상대로 실패해 돌아와야 다음 줄에서 부모가
+    // 확인할 파일을 만들 수 있다.
     exec("echo", args);
     fd = open("bigarg-ok", O_CREATE);
     close(fd);
@@ -2433,8 +2462,9 @@ bigargtest(char *s)
   close(fd);
 }
 
-// what happens when the file system runs out of blocks?
-// answer: balloc panics, so this test is not useful.
+// 블록이 고갈될 때까지 파일을 만드는 예전 검사다.
+// 현재 실행 목록에는 포함되지 않는다.
+// 아래 diskfull()이 공간 부족 시의 실패 처리를 검사한다.
 void
 fsfull()
 {
@@ -2486,6 +2516,8 @@ fsfull()
   printf("fsfull test finished, %d blocks\n", fsblocks);
 }
 
+// 사용자 영역의 마지막 바이트를 버퍼로 지정하고
+// 음수 길이로 읽기를 요청해 오류 경로를 확인한다.
 void
 argptest(char *s)
 {
@@ -2499,8 +2531,7 @@ argptest(char *s)
   close(fd);
 }
 
-// check that there's an invalid page beneath
-// the user stack, to catch stack overflow.
+// 사용자 스택 바로 아래 보호 페이지에 접근하면 페이지 폴트가 발생해야 한다.
 void
 stacktest(char *s)
 {
@@ -2511,7 +2542,7 @@ stacktest(char *s)
   if (pid == 0) {
     char *sp = (char *)r_sp();
     sp -= USERSTACK * PGSIZE;
-    // the *sp should cause a trap.
+    // 이 주소를 역참조하는 순간 트랩이 발생해야 한다.
     printf("%s: stacktest: read below stack %d\n", s, *sp);
     exit(1);
   } else if (pid < 0) {
@@ -2519,14 +2550,14 @@ stacktest(char *s)
     exit(1);
   }
   wait(&xstatus);
-  if (xstatus == -1) // kernel killed child?
+  if (xstatus == -1) // 커널이 접근을 차단하고 자식을 종료했다.
     exit(0);
   else
     exit(xstatus);
 }
 
-// check that writes to a few forbidden addresses
-// cause a fault, e.g. process's text and TRAMPOLINE.
+// 사용자 코드 페이지와 트램펄린 등 쓰기가 금지된 주소에
+// 접근한 자식이 종료되는지 확인한다.
 void
 nowrite(char *s)
 {
@@ -2552,16 +2583,16 @@ nowrite(char *s)
     }
     wait(&xstatus);
     if (xstatus == 0) {
-      // kernel did not kill child!
+      // 쓰기를 시도한 자식이 강제로 종료되지 않았다.
       exit(1);
     }
   }
   exit(0);
 }
 
-// regression test. copyin(), copyout(), and copyinstr() used to cast
-// the virtual page address to uint, which (with certain wild system
-// call arguments) resulted in a kernel page faults.
+// 과거 복사 함수들이 64비트 가상 주소를 uint로 줄여
+// 상위 비트를 잃던 문제를 검사한다.
+// 잘못된 주소를 받아도 커널에서 페이지 폴트가 발생하면 안 된다.
 void *big = (void *)0xeaeb0b5b00002f5e;
 void
 pgbug(char *s)
@@ -2574,9 +2605,8 @@ pgbug(char *s)
   exit(0);
 }
 
-// regression test. does the kernel panic if a process sbrk()s its
-// size to be less than a page, or zero, or reduces the break by an
-// amount too small to cause a page to be freed?
+// 힙 끝을 0, 첫 페이지 내부, 같은 페이지 안의 더 낮은 주소로 옮긴다.
+// 어떤 경우에도 크기 계산이나 페이지 회수 오류로 커널이 중단되면 안 된다.
 void
 sbrkbugs(char *s)
 {
@@ -2587,11 +2617,10 @@ sbrkbugs(char *s)
   }
   if (pid == 0) {
     int sz = (uint64)sbrk(0);
-    // free all user memory; there used to be a bug that
-    // would not adjust p->sz correctly in this case,
-    // causing exit() to panic.
+    // 사용자 메모리를 전부 반환한다.
+    // p->sz도 0으로 바뀌어야 종료 시 다시 해제하지 않는다.
     sbrk(-sz);
-    // user page fault here.
+    // 다음 사용자 명령을 가져올 페이지가 없어 폴트가 발생한다.
     exit(0);
   }
   wait(0);
@@ -2603,9 +2632,7 @@ sbrkbugs(char *s)
   }
   if (pid == 0) {
     int sz = (uint64)sbrk(0);
-    // set the break to somewhere in the very first
-    // page; there used to be a bug that would incorrectly
-    // free the first page.
+    // 첫 페이지 중간까지 남겼다면 그 페이지 자체는 해제하면 안 된다.
     sbrk(-(sz - 3500));
     exit(0);
   }
@@ -2617,12 +2644,10 @@ sbrkbugs(char *s)
     exit(1);
   }
   if (pid == 0) {
-    // set the break in the middle of a page.
+    // 힙 끝을 페이지 중간에 맞춘다.
     sbrk((10 * PGSIZE + 2048) - (uint64)sbrk(0));
 
-    // reduce the break a bit, but not enough to
-    // cause a page to be freed. this used to cause
-    // a panic.
+    // 같은 페이지 안에서 조금 줄이면 크기만 바뀌고 해제할 페이지는 없다.
     sbrk(-10);
 
     exit(0);
@@ -2632,9 +2657,8 @@ sbrkbugs(char *s)
   exit(0);
 }
 
-// if process size was somewhat more than a page boundary, and then
-// shrunk to be somewhat less than that page boundary, can the kernel
-// still copyin() from addresses in the last page?
+// 페이지 경계 조금 위까지 늘렸다가 경계 아래로 줄인다.
+// 마지막으로 남은 페이지에서 경로를 읽고 파일 데이터를 주고받을 수 있어야 한다.
 void
 sbrklast(char *s)
 {
@@ -2658,8 +2682,8 @@ sbrklast(char *s)
     exit(1);
 }
 
-// does sbrk handle signed int32 wrap-around with
-// negative arguments?
+// 32비트 부호 있는 정수로 해석하면 큰 음수인 인자를 넘겨
+// 크기 계산이 잘못되지 않는지 확인한다.
 void
 sbrk8000(char *s)
 {
@@ -2668,8 +2692,7 @@ sbrk8000(char *s)
   *(top - 1) = *(top - 1) + 1;
 }
 
-// regression test. test whether exec() leaks memory if one of the
-// arguments is invalid. the test passes if the kernel doesn't panic.
+// 잘못된 인자로 exec를 반복해 실패할 때마다 임시 메모리가 회수되는지 검사한다.
 void
 badarg(char *s)
 {
@@ -2685,8 +2708,9 @@ badarg(char *s)
 
 #define REGION_SZ (1024 * 1024 * 1024)
 
-// Touch a page every 64 pages, which with lazy allocation
-// causes one page to be allocated.
+// 1 GiB를 예약하고 64페이지마다 한 곳씩 쓴다.
+// 지연 할당은 접근한 페이지만 확보하므로
+// 물리 메모리보다 넓은 주소 범위에서도 기록한 값을 다시 읽을 수 있다.
 void
 lazy_alloc(char *s)
 {
@@ -2712,9 +2736,9 @@ lazy_alloc(char *s)
   exit(0);
 }
 
-// Touch a page every 64 pages in region, which with lazy allocation
-// causes one page to be allocated. Check that freeing the region
-// frees the allocated pages.
+// 드문드문 접근한 영역을 자식에서 전부 해제한다.
+// 이미 물리 페이지가 붙었던 주소라도
+// 해제 후 다시 접근하면 자식이 정상 종료하기 전에 폴트가 발생해야 한다.
 void
 lazy_unmap(char *s)
 {
@@ -2753,10 +2777,12 @@ lazy_unmap(char *s)
   exit(0);
 }
 
+// 지연 할당으로 예약한 주소와 애초에 허용되지 않은
+// 주소를 커널이 구분하는지 확인한다.
 void
 lazy_copy(char *s)
 {
-  // copyinstr on lazy page
+  // 처음 접근하는 페이지의 경로 문자열을 copyinstr로 읽게 한다.
   {
     char *p = sbrk(0);
     sbrklazy(4 * PGSIZE);
@@ -2772,7 +2798,7 @@ lazy_copy(char *s)
     }
   }
 
-  // read() and write() to these addresses should fail.
+  // 아래 주소는 사용자 버퍼로 쓸 수 없으므로 read와 write 모두 실패해야 한다.
   unsigned long bad[] = {
     0x3fffffc000, 0x3fffffd000, 0x3fffffe000,
     0x3ffffff000, 0x4000000000, 0x8000000000,
@@ -2803,6 +2829,9 @@ lazy_copy(char *s)
   exit(0);
 }
 
+// 첫 페이지의 마지막 바이트에 /를 두고 다음 페이지는 건드리지 않는다.
+// copyinstr가 두 번째 페이지를 지연 할당해 첫 바이트의
+// 0을 읽으면 경로는 루트가 된다.
 void
 lazy_copyinstr(char *s)
 {
@@ -2838,10 +2867,12 @@ lazy_copyinstr(char *s)
   close(fd);
 }
 
+// 트랩 프레임 직전까지 힙을 늘린다. 마지막 한 페이지는 쓸 수 있지만
+// 그 위는 두 할당 방식 모두 거부해야 한다.
 void
 lazy_sbrk(char *s)
 {
-  // sbrk() takes just int, so take 2^30-sized steps towards MAXVA
+  // sbrk의 크기 인자가 int이므로 1 GiB씩 나누어 MAXVA 근처까지 접근한다.
   char *p = sbrk(0);
   while ((uint64)p < MAXVA - (1 << 30)) {
     p = sbrklazy(1 << 30);
@@ -2873,6 +2904,7 @@ lazy_sbrk(char *s)
     exit(1);
   }
 
+  // 한 바이트만 더 요청해도 예약된 트랩 프레임 영역에 들어간다.
   p = sbrk(1);
   if ((uint64)p != -1) {
     printf("sbrk(1) returned %p, expected error\n", p);
@@ -2888,15 +2920,15 @@ lazy_sbrk(char *s)
   exit(0);
 }
 
+// 쓰기가 중간에 실패하더라도 이미 바뀐 바이트가 디스크와
+// 캐시에서 일치하는지 검사한다.
 void
 partial_write(char *s)
 {
-  // Create testfile containing "A".
-  // write() 2 bytes that span page boundary: first is "X", second is unmapped.
-  // Potential problem: write errors, forgets to log the updated first byte.
-  // read() from file returns "X".
-  // Flush buffer cache with some large writes.
-  // read() from file should still return "X" (but might return "A" due to bug).
+  // 파일에 A를 기록한 뒤 페이지 경계를 걸치는 두 바이트로 덮어쓴다.
+  // 첫 바이트 X는 읽을 수 있지만 다음 페이지는 매핑되지 않아 write는 실패한다.
+  // 다른 파일을 크게 써서 캐시 교체를 유도한 뒤에도 X가 남아 있어야 한다.
+  // A로 돌아간다면 첫 바이트가 바뀐 블록을 로그에 등록하지 않은 것이다.
 
   unlink("testfile");
   int fd = open("testfile", O_CREATE | O_RDWR);
@@ -2993,6 +3025,9 @@ partial_write(char *s)
   unlink("testfile");
 }
 
+// 현재 디렉터리와 그 부모를 차례로 삭제한다.
+// 남아 있는 작업 디렉터리 참조를 통해
+// 이미 지워진 부모로 이동하거나 그 안에 파일을 만들 수 없어야 한다.
 void
 unlinkcwd(char *s)
 {
@@ -3024,6 +3059,7 @@ unlinkcwd(char *s)
   }
 }
 
+// 함수와 명령줄에서 사용할 검사 이름을 짝지어 실행 목록을 만든다.
 struct test {
   void (*f)(char *);
   char *s;
@@ -3100,11 +3136,9 @@ struct test {
   {0, 0},
 };
 
-//
-// Section with tests that take a fair bit of time
-//
+// 시간이 오래 걸리는 검사 모음이다. -q로 실행하면 이 목록은 생략한다.
 
-// directory that uses indirect blocks
+// 디렉터리 자체가 간접 블록을 쓸 만큼 많은 항목을 만든 뒤 다시 삭제한다.
 void
 bigdir(char *s)
 {
@@ -3145,13 +3179,13 @@ bigdir(char *s)
   }
 }
 
-// concurrent writes to try to provoke deadlock in the virtio disk
-// driver.
+// 여러 프로세스가 동시에 디스크에 써서 VirtIO 서술자 할당과
+// 완료 처리 중 교착 상태를 검사한다.
 void
 manywrites(char *s)
 {
   int nchildren = 4;
-  int howmany = 30; // increase to look for deadlock
+  int howmany = 30; // 값을 키우면 동시 쓰기 부하가 늘어난다.
 
   for (int ci = 0; ci < nchildren; ci++) {
     int pid = fork();
@@ -3199,11 +3233,10 @@ manywrites(char *s)
   exit(0);
 }
 
-// regression test. does write() with an invalid buffer pointer cause
-// a block to be allocated for a file that is then not freed when the
-// file is deleted? if the kernel has this bug, it will panic: balloc:
-// out of blocks. assumed_free may need to be raised to be more than
-// the number of free blocks. this test takes a long time.
+// 잘못된 버퍼로 파일 쓰기에 실패한 뒤 파일을 지운다.
+// 쓰기 도중 얻은 블록도 반환돼야 한다.
+// 누수가 있다면 남은 블록 수보다 많이 반복했을 때 디스크가 고갈된다.
+// 파일 시스템 크기를 바꾸면 assumed_free의 반복 횟수도 확인해야 한다.
 void
 badwrite(char *s)
 {
@@ -3236,9 +3269,8 @@ badwrite(char *s)
   exit(0);
 }
 
-// test the exec() code that cleans up if it runs out
-// of memory. it's really a test that such a condition
-// doesn't cause a panic.
+// 메모리가 거의 없는 상태에서 exec가 중간에 실패해도 커널이
+// 임시 자원을 정리할 수 있어야 한다.
 void
 execout(char *s)
 {
@@ -3248,7 +3280,7 @@ execout(char *s)
       printf("fork failed\n");
       exit(1);
     } else if (pid == 0) {
-      // allocate all of memory.
+      // 더 할당할 수 없을 때까지 메모리를 확보한다.
       while (1) {
         char *a = sbrk(PGSIZE);
         if (a == SBRK_ERROR)
@@ -3256,8 +3288,7 @@ execout(char *s)
         *(a + PGSIZE - 1) = 1;
       }
 
-      // free a few pages, in order to let exec() make some
-      // progress.
+      // exec가 일부 단계를 진행한 뒤 실패하게 하려고 몇 페이지만 돌려준다.
       for (int i = 0; i < avail; i++)
         sbrk(-PGSIZE);
 
@@ -3273,7 +3304,7 @@ execout(char *s)
   exit(0);
 }
 
-// can the kernel tolerate running out of disk space?
+// 디스크 공간이 없어도 커널이 중단되지 않고 파일 연산이 실패하는지 확인한다.
 void
 diskfull(char *s)
 {
@@ -3292,7 +3323,7 @@ diskfull(char *s)
     unlink(name);
     int fd = open(name, O_CREATE | O_RDWR | O_TRUNC);
     if (fd < 0) {
-      // oops, ran out of inodes before running out of blocks.
+      // 블록보다 아이노드가 먼저 고갈된 경우다.
       printf("%s: could not create file %s\n", s, name);
       done = 1;
       break;
@@ -3308,10 +3339,9 @@ diskfull(char *s)
     close(fd);
   }
 
-  // now that there are no free blocks, test that dirlink()
-  // merely fails (doesn't panic) if it can't extend
-  // directory content. one of these file creations
-  // is expected to fail.
+  // 빈 블록이 없을 때 디렉터리 확장이 필요해지면
+  // dirlink가 오류를 반환해야 한다.
+  // 기존 디렉터리에 빈 칸이 있을 수 있으므로 생성을 여러 번 시도한다.
   int nzz = 128;
   for (int i = 0; i < nzz; i++) {
     char name[32];
@@ -3327,7 +3357,7 @@ diskfull(char *s)
     close(fd);
   }
 
-  // this mkdir() is expected to fail.
+  // 새 디렉터리에는 데이터 블록이 필요하므로 이 mkdir는 실패해야 한다.
   if (mkdir("diskfulldir") == 0)
     printf("%s: mkdir(diskfulldir) unexpectedly succeeded!\n", s);
 
@@ -3354,6 +3384,8 @@ diskfull(char *s)
   }
 }
 
+// 아이노드가 고갈될 때까지 파일을 만들고 정리한다.
+// 자원 부족은 정상적인 실패로 처리해야 한다.
 void
 outofinodes(char *s)
 {
@@ -3368,7 +3400,7 @@ outofinodes(char *s)
     unlink(name);
     int fd = open(name, O_CREATE | O_RDWR | O_TRUNC);
     if (fd < 0) {
-      // failure is eventually expected.
+      // 어느 시점에 새 파일 생성이 실패하는 것이 예상한 결과다.
       break;
     }
     close(fd);
@@ -3385,6 +3417,9 @@ outofinodes(char *s)
   }
 }
 
+// 하드 링크를 여러 디렉터리에 나누어 만들며 nlink가 short의
+// 양수 범위를 넘기 전에 멈추는지 확인한다.
+// 기본 실행 목록에서는 이 검사가 주석 처리되어 있다.
 void
 linkoverflow(char *s)
 {
@@ -3430,7 +3465,7 @@ linkoverflow(char *s)
         exit(1);
       }
       if (st.nlink >= 32767) {
-        // overflow check succeeded.
+        // 링크 수가 상한에 도달해 추가 요청이 올바르게 거부됐다.
         break;
       }
       printf("%s: link failed after %d links (nlink=%d)\n", s, i, st.nlink);
@@ -3467,12 +3502,10 @@ struct test slowtests[] = {
   {0, 0},
 };
 
-//
-// drive tests
-//
+// 검사 실행과 결과 집계
 
-// run each test in its own process. run returns 1 if child's exit()
-// indicates success.
+// 각 검사를 별도 자식에서 실행한다.
+// 부모는 종료 상태가 0이면 성공으로 보고 1을 반환한다.
 int
 run(void f(char *), char *s)
 {
@@ -3497,6 +3530,8 @@ run(void f(char *), char *s)
   }
 }
 
+// 지정한 이름과 일치하는 검사만 골라 실행 횟수를 센다.
+// 이름이 없으면 목록 전체를 순회한다.
 int
 runtests(struct test *tests, char *justone, int continuous)
 {
@@ -3515,7 +3550,8 @@ runtests(struct test *tests, char *justone, int continuous)
   return ntests;
 }
 
-// use sbrk() to count how many free physical memory pages there are.
+// sbrk로 한 페이지씩 확보해 여유 페이지 수를 추정한 뒤
+// 힙을 원래 크기로 되돌린다.
 int
 countfree()
 {
@@ -3532,6 +3568,8 @@ countfree()
   return n;
 }
 
+// 빠른 검사와 느린 검사를 차례로 실행한다.
+// 실행 전후의 가용 페이지 수를 비교해 누수를 찾는다.
 int
 drivetests(int quick, int continuous, char *justone)
 {
@@ -3575,6 +3613,8 @@ drivetests(int quick, int continuous, char *justone)
   return 0;
 }
 
+// -q는 빠른 검사만 실행한다.
+// -c는 실패할 때까지 반복하고 -C는 실패해도 계속한다.
 int
 main(int argc, char *argv[])
 {

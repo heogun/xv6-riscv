@@ -3,12 +3,15 @@
 #include "kernel/fcntl.h"
 #include "user/user.h"
 
-// Create an orphaned file and check if test-xv6.py recovers it.
+// 열린 파일의 마지막 이름을 지운 뒤 test-xv6.py가
+// 재부팅하여 아이노드 회수를 검사한다.
 
 #define BUFSZ 500
 
 char buf[BUFSZ];
 
+// 이름을 지우기 전 아이노드 번호를 기록해 두고, 지운 뒤에는
+// 같은 경로로 열 수 없는지 확인한다.
 int
 main(int argc, char **argv)
 {
@@ -34,7 +37,7 @@ main(int argc, char **argv)
     exit(1);
   }
   printf("wait for kill and reclaim %d\n", st.ino);
-  // sit around until killed
+  // fd가 마지막 참조를 유지하도록 테스트가 QEMU를 멈출 때까지 기다린다.
   for (;;)
     pause(1000);
 }

@@ -1,8 +1,8 @@
-# Context switch
+# 커널 문맥 교환. 저장 순서는 proc.h의 struct context와 일치해야 한다.
 #
 #   void swtch(struct context *old, struct context *new);
-# 
-# Save current registers in old. Load from new.	
+# 현재 문맥을 a0가 가리키는 old에 저장하고 a1이 가리키는 new를 불러온다.
+# 호출 규약상 보존할 레지스터와 복귀 주소, 스택 포인터만 있으면 된다.
 
 
 .globl swtch
@@ -37,6 +37,8 @@ swtch:
         ld s10, 96(a1)
         ld s11, 104(a1)
         
+        # 새로 불러온 ra로 점프한다.
+        # 처음 실행하는 프로세스라면 forkret에서 시작한다.
         ret
 
 	

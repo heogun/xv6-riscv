@@ -2,6 +2,8 @@
 #include "kernel/stat.h"
 #include "user/user.h"
 
+// 경로마다 디렉터리 생성을 요청한다.
+// 처음 실패한 경로를 표준 오류에 알리고 반복을 끝낸다.
 int
 main(int argc, char *argv[])
 {

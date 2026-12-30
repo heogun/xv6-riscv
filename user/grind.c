@@ -1,6 +1,5 @@
-//
-// run random system calls in parallel forever.
-//
+// 두 프로세스가 무작위로 시스템 호출을 반복한다. 같은 경로를 동시에 조작하고
+// 프로세스와 메모리를 만들고 없애면서 자원 누수와 경쟁 상태를 드러낸다.
 
 #include "kernel/param.h"
 #include "kernel/types.h"
@@ -12,28 +11,24 @@
 #include "kernel/memlayout.h"
 #include "kernel/riscv.h"
 
-// from FreeBSD.
+// FreeBSD에서 가져온 의사 난수 생성기다.
 int
 do_rand(unsigned long *ctx)
 {
-  /*
-   * Compute x = (7^5 * x) mod (2^31 - 1)
-   * without overflowing 31 bits:
-   *      (2^31 - 1) = 127773 * (7^5) + 2836
-   * From "Random number generators: good ones are hard to find",
-   * Park and Miller, Communications of the ACM, vol. 31, no. 10,
-   * October 1988, p. 1195.
-   */
+  // 31비트 범위를 넘기지 않고 x = (7^5 × x) mod (2^31 - 1)을 계산한다.
+  // 2^31 - 1 = 127773 × 7^5 + 2836 관계를 이용해 곱셈을 나눈다.
+  // Park와 Miller, “Random number generators: good ones are hard to find”,
+  // Communications of the ACM 31권 10호, 1988년 10월, 1195쪽 참조.
   long hi, lo, x;
 
-  /* Transform to [1, 0x7ffffffe] range. */
+  // 입력을 [1, 0x7ffffffe] 범위로 옮긴다.
   x = (*ctx % 0x7ffffffe) + 1;
   hi = x / 127773;
   lo = x % 127773;
   x = 16807 * lo - 2836 * hi;
   if (x < 0)
     x += 0x7fffffff;
-  /* Transform to [0, 0x7ffffffd] range. */
+  // 결과를 [0, 0x7ffffffd] 범위로 되돌린다.
   x--;
   *ctx = x;
   return (x);
@@ -41,12 +36,15 @@ do_rand(unsigned long *ctx)
 
 unsigned long rand_next = 1;
 
+// 다음 연산을 고를 때마다 이 프로세스의 난수 상태를 갱신한다.
 int
 rand(void)
 {
   return (do_rand(&rand_next));
 }
 
+// 작업자 하나가 계속 실행할 반복문이다.
+// 500회마다 A나 B를 출력해 양쪽의 진행을 확인한다.
 void
 go(int which_child)
 {
@@ -66,6 +64,8 @@ go(int which_child)
     iters++;
     if ((iters % 500) == 0)
       write(1, which_child ? "B" : "A", 1);
+    // 여러 경로가 같은 a와 b를 가리키도록 만들어 생성,
+    // 삭제, 링크가 서로 경합하게 한다.
     int what = rand() % 23;
     if (what == 1) {
       close(open("grindir/../a", O_CREATE | O_RDWR));
@@ -105,6 +105,7 @@ go(int which_child)
       unlink("../grindir/../a");
       link(".././b", "/grindir/../a");
     } else if (what == 13) {
+      // 단순한 자식 생성부터 여러 세대의 동시 종료까지 시험한다.
       int pid = fork();
       if (pid == 0) {
         exit(0);
@@ -125,6 +126,8 @@ go(int which_child)
       }
       wait(0);
     } else if (what == 15) {
+      // 페이지 크기의 배수가 아닌 양을 늘렸다가 다른
+      // 반복에서 처음 크기로 되돌린다.
       sbrk(6011);
     } else if (what == 16) {
       if (sbrk(0) > break0)
@@ -155,6 +158,7 @@ go(int which_child)
       }
       wait(0);
     } else if (what == 19) {
+      // 여러 자식이 한 파이프를 물려받아 각자 한 바이트씩 쓰고 읽는다.
       int fds[2];
       if (pipe(fds) < 0) {
         printf("grind: pipe failed\n");
@@ -182,6 +186,8 @@ go(int which_child)
       if (pid == 0) {
         unlink("a");
         mkdir("a");
+        // 현재 디렉터리가 경로에서 사라진 상태로 그 안에
+        // 새 항목을 만들려고 시도한다.
         chdir("a");
         unlink("../a");
         fd = open("x", O_CREATE | O_RDWR);
@@ -194,8 +200,8 @@ go(int which_child)
       wait(0);
     } else if (what == 21) {
       unlink("c");
-      // should always succeed. check that there are free i-nodes,
-      // file descriptors, blocks.
+      // 파일 하나를 만들고 쓸 자원은 남아 있어야 한다.
+      // 아이노드, 파일 디스크립터, 블록 누수를 검사한다.
       int fd1 = open("c", O_CREATE | O_RDWR);
       if (fd1 < 0) {
         printf("grind: create c failed\n");
@@ -221,7 +227,8 @@ go(int which_child)
       close(fd1);
       unlink("c");
     } else if (what == 22) {
-      // echo hi | cat
+      // echo hi의 출력을 aa로 cat에 보내고, cat의 출력은 bb로
+      // 돌려받아 내용과 종료 상태를 검사한다.
       int aa[2], bb[2];
       if (pipe(aa) < 0) {
         fprintf(2, "grind: pipe failed\n");
@@ -293,6 +300,8 @@ go(int which_child)
   }
 }
 
+// 서로 다른 난수열로 작업자 둘을 실행한다.
+// 먼저 끝난 작업자가 실패하면 나머지도 중단한다.
 void
 iter()
 {
@@ -333,6 +342,7 @@ iter()
   exit(0);
 }
 
+// 한 차례 실행이 끝나면 잠시 기다리고 난수의 시작값을 바꿔 다시 실행한다.
 int
 main()
 {

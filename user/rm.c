@@ -2,6 +2,8 @@
 #include "kernel/stat.h"
 #include "user/user.h"
 
+// 각 경로의 디렉터리 항목을 지운다.
+// 다른 링크나 열린 파일 참조가 남아 있으면 데이터는 유지된다.
 int
 main(int argc, char *argv[])
 {

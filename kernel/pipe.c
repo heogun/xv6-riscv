@@ -1,3 +1,7 @@
+// 파이프의 읽기 끝과 쓰기 끝은 하나의 원형 버퍼를 공유한다.
+// nwrite - nread가 읽을 수 있는 바이트 수다.
+// 배열에 접근할 때만 크기로 나눈 나머지를 쓴다.
+
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
@@ -13,12 +17,13 @@
 struct pipe {
   struct spinlock lock;
   char data[PIPESIZE];
-  uint nread;    // number of bytes read
-  uint nwrite;   // number of bytes written
-  int readopen;  // read fd is still open
-  int writeopen; // write fd is still open
+  uint nread;    // 지금까지 읽은 바이트 수
+  uint nwrite;   // 지금까지 쓴 바이트 수
+  int readopen;  // 읽기 끝이 열려 있는가
+  int writeopen; // 쓰기 끝이 열려 있는가
 };
 
+// 읽기 전용 파일과 쓰기 전용 파일을 만들고 같은 파이프에 연결한다.
 int
 pipealloc(struct file **f0, struct file **f1)
 {
@@ -55,6 +60,8 @@ bad:
   return -1;
 }
 
+// 한쪽 끝의 마지막 참조가 사라지면 반대편을 깨워 종료 조건을 확인하게 한다.
+// 양쪽이 모두 닫혀야 버퍼를 반환할 수 있다.
 void
 pipeclose(struct pipe *pi, int writable)
 {
@@ -73,6 +80,8 @@ pipeclose(struct pipe *pi, int writable)
     release(&pi->lock);
 }
 
+// 사용자 버퍼에서 한 바이트씩 옮긴다.
+// 읽는 쪽이 사라지면 더 기다리지 않고 실패한다.
 int
 pipewrite(struct pipe *pi, uint64 addr, int n)
 {
@@ -86,6 +95,7 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
       return -1;
     }
     if (pi->nwrite == pi->nread + PIPESIZE) { //DOC: pipewrite-full
+      // 버퍼가 가득 찼다. 읽는 쪽을 깨우고 빈자리가 생길 때까지 기다린다.
       wakeup(&pi->nread);
       sleep_prepare(&pi->nwrite);
       release(&pi->lock);
@@ -108,6 +118,10 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
   return i;
 }
 
+// 비어 있고 더 들어올 데이터가 있을 때만 기다린다.
+// 길이가 0인 요청은 즉시 끝낸다.
+// 쓰기 끝이 닫혀도 남은 데이터는 먼저 읽고,
+// 모두 소진한 다음 0으로 파일 끝을 알린다.
 int
 piperead(struct pipe *pi, uint64 addr, int n)
 {
@@ -135,6 +149,8 @@ piperead(struct pipe *pi, uint64 addr, int n)
         i = -1;
       break;
     }
+    // 사용자 버퍼로 복사한 바이트만 소비한다.
+    // 실패한 바이트는 다음 읽기를 위해 남긴다.
     pi->nread++;
   }
   wakeup(&pi->nwrite); //DOC: piperead-wakeup

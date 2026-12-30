@@ -6,12 +6,15 @@
 
 static char digits[] = "0123456789ABCDEF";
 
+// 지정한 파일 디스크립터에 문자 한 바이트를 쓴다.
 static void
 putc(int fd, char c)
 {
   write(fd, &c, 1);
 }
 
+// 진법으로 나눈 나머지를 모은 뒤 높은 자리부터 출력한다.
+// 음수라면 부호를 먼저 내보낸다.
 static void
 printint(int fd, long long xx, int base, int sgn)
 {
@@ -38,6 +41,7 @@ printint(int fd, long long xx, int base, int sgn)
     putc(fd, buf[i]);
 }
 
+// 64비트 주소를 상위 4비트부터 한 자리씩 16진수로 출력한다.
 static void
 printptr(int fd, uint64 x)
 {
@@ -48,7 +52,9 @@ printptr(int fd, uint64 x)
     putc(fd, digits[x >> (sizeof(uint64) * 8 - 4)]);
 }
 
-// Print to the given fd. Only understands %d, %x, %p, %c, %s.
+// 형식 문자열을 읽다가 %를 만나면 다음 글자를 지정자로
+// 해석해 가변 인자 하나를 꺼낸다.
+// 정수는 d, u, x 앞에 l 또는 ll이 붙을 수 있다. %%는 인자를 쓰지 않는다.
 void
 vprintf(int fd, const char *fmt, va_list ap)
 {
@@ -106,7 +112,7 @@ vprintf(int fd, const char *fmt, va_list ap)
       } else if (c0 == '%') {
         putc(fd, '%');
       } else {
-        // Unknown % sequence.  Print it to draw attention.
+        // 알 수 없는 형식은 잘못된 부분이 보이도록 그대로 출력한다.
         putc(fd, '%');
         putc(fd, c0);
       }
@@ -116,6 +122,7 @@ vprintf(int fd, const char *fmt, va_list ap)
   }
 }
 
+// 출력 대상을 인자로 받는다. 예를 들어 fd가 2이면 표준 오류로 보낸다.
 void
 fprintf(int fd, const char *fmt, ...)
 {
@@ -125,6 +132,8 @@ fprintf(int fd, const char *fmt, ...)
   vprintf(fd, fmt, ap);
 }
 
+// 표준 출력(1)을 사용하는 경우다.
+// 형식 해석은 fprintf와 마찬가지로 vprintf에 맡긴다.
 void
 printf(const char *fmt, ...)
 {

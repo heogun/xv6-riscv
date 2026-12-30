@@ -1,14 +1,14 @@
-#define NPROC       64                // maximum number of processes
-#define NCPU        8                 // maximum number of CPUs
-#define NOFILE      16                // open files per process
-#define NFILE       100               // open files per system
-#define NINODE      50                // maximum number of active i-nodes
-#define NDEV        10                // maximum major device number
-#define ROOTDEV     1                 // device number of file system root disk
-#define MAXARG      32                // max exec arguments
-#define MAXOPBLOCKS 10                // max # of blocks any FS op writes
-#define LOGBLOCKS   (MAXOPBLOCKS * 3) // max data blocks in on-disk log
-#define NBUF        (MAXOPBLOCKS * 3) // size of disk block cache
-#define FSSIZE      2000              // size of file system in blocks
-#define MAXPATH     128               // maximum file path name
-#define USERSTACK   1                 // user stack pages
+#define NPROC       64                // 최대 프로세스 수
+#define NCPU        8                 // 최대 하트 수
+#define NOFILE      16                // 프로세스당 파일 디스크립터 수
+#define NFILE       100               // 시스템 전체의 열린 파일 테이블 크기
+#define NINODE      50                // 메모리에 보관할 아이노드 수
+#define NDEV        10                // 장치 테이블 크기
+#define ROOTDEV     1                 // 루트 파일 시스템의 장치 번호
+#define MAXARG      32                // exec 인자 수의 상한
+#define MAXOPBLOCKS 10                // 연산 하나에 예약할 로그 블록 수
+#define LOGBLOCKS   (MAXOPBLOCKS * 3) // 로그에 기록할 데이터 블록 수
+#define NBUF        (MAXOPBLOCKS * 3) // 버퍼 캐시에 담을 블록 수
+#define FSSIZE      2000              // 파일 시스템 전체 블록 수
+#define MAXPATH     128               // 끝의 널 문자를 포함한 경로 버퍼 크기
+#define USERSTACK   1                 // 사용자 스택의 페이지 수

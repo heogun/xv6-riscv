@@ -1,13 +1,10 @@
-// File system implementation.  Five layers:
-//   + Blocks: allocator for raw disk blocks.
-//   + Log: crash recovery for multi-step updates.
-//   + Files: inode allocator, reading, writing, metadata.
-//   + Directories: inode with special contents (list of other inodes!)
-//   + Names: paths like /usr/rtm/xv6/fs.c for convenient naming.
-//
-// This file contains the low-level file system manipulation
-// routines.  The (higher-level) system call implementations
-// are in sysfile.c.
+// 파일 시스템을 아래에서 위로 따라가면 다섯 계층이 있다.
+//   1. 블록 할당기가 비트맵으로 빈 공간을 관리한다.
+//   2. 로그(log.c)가 여러 블록의 변경을 묶어 장애 후 복구한다.
+//   3. 아이노드가 파일의 속성과 데이터 블록을 관리한다.
+//   4. 디렉터리가 이름을 아이노드 번호에 연결한다.
+//   5. 경로 탐색이 디렉터리를 차례로 따라가 최종 아이노드를 찾는다.
+// 시스템 호출 계층(sysfile.c)은 이 함수들을 조합해 파일 연산을 구현한다.
 
 #include "types.h"
 #include "riscv.h"
@@ -22,11 +19,10 @@
 #include "file.h"
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
-// there should be one superblock per disk device, but we run with
-// only one device
+// 슈퍼블록은 장치마다 필요하지만 xv6는 파일 시스템 장치를 하나만 쓴다.
 struct superblock sb;
 
-// Read the super block.
+// 부트 블록 바로 다음인 1번 블록에서 디스크 배치 정보를 읽는다.
 static void
 readsb(int dev, struct superblock *sb)
 {
@@ -37,7 +33,8 @@ readsb(int dev, struct superblock *sb)
   brelse(bp);
 }
 
-// Init fs
+// 파일 시스템 형식을 확인한 뒤 로그를 먼저 복구한다.
+// 복구된 링크 수를 기준으로 주인 없는 아이노드를 찾아 회수한다.
 void
 fsinit(int dev)
 {
@@ -48,7 +45,7 @@ fsinit(int dev)
   ireclaim(dev);
 }
 
-// Zero a block.
+// 새로 할당한 블록에 이전 파일의 내용이 남지 않도록 0으로 채워 로그에 등록한다.
 static void
 bzero(int dev, int bno)
 {
@@ -60,10 +57,10 @@ bzero(int dev, int bno)
   brelse(bp);
 }
 
-// Blocks.
+// 블록 할당과 해제
 
-// Allocate a zeroed disk block.
-// returns 0 if out of disk space.
+// 비트맵에서 비어 있는 블록을 찾아 사용 표시를 하고 내용을 지운다.
+// 공간이 없으면 데이터 블록으로 쓸 수 없는 번호인 0을 반환한다.
 static uint
 balloc(uint dev)
 {
@@ -71,12 +68,13 @@ balloc(uint dev)
   struct buf *bp;
 
   bp = 0;
+  // b는 이번 비트맵 블록의 첫 디스크 블록 번호, bi는 그 안의 비트 위치다.
   for (b = 0; b < sb.size; b += BPB) {
     bp = bread(dev, BBLOCK(b, sb));
     for (bi = 0; bi < BPB && b + bi < sb.size; bi++) {
       m = 1 << (bi % 8);
-      if ((bp->data[bi / 8] & m) == 0) { // Is block free?
-        bp->data[bi / 8] |= m;           // Mark block in use.
+      if ((bp->data[bi / 8] & m) == 0) { // 0이면 빈 블록이다.
+        bp->data[bi / 8] |= m;           // 해당 비트만 1로 바꾼다.
         log_write(bp);
         brelse(bp);
         bzero(dev, b + bi);
@@ -89,7 +87,7 @@ balloc(uint dev)
   return 0;
 }
 
-// Free a disk block.
+// 블록에 대응하는 비트를 지운다. 이미 0이면 같은 블록을 두 번 해제한 오류다.
 static void
 bfree(int dev, uint b)
 {
@@ -106,80 +104,35 @@ bfree(int dev, uint b)
   brelse(bp);
 }
 
-// Inodes.
-//
-// An inode describes a single unnamed file.
-// The inode disk structure holds metadata: the file's type,
-// its size, the number of links referring to it, and the
-// list of blocks holding the file's content.
-//
-// The inodes are laid out sequentially on disk at block
-// sb.inodestart. Each inode has a number, indicating its
-// position on the disk.
-//
-// The kernel keeps a table of in-use inodes in memory
-// to provide a place for synchronizing access
-// to inodes used by multiple processes. The in-memory
-// inodes include book-keeping information that is
-// not stored on disk: ip->ref and ip->valid.
-//
-// An inode and its in-memory representation go through a
-// sequence of states before they can be used by the
-// rest of the file system code.
-//
-// * Allocation: an inode is allocated if its type (on disk)
-//   is non-zero. ialloc() allocates, and iput() frees if
-//   the reference and link counts have fallen to zero.
-//
-// * Referencing in table: an entry in the inode table
-//   is free if ip->ref is zero. Otherwise ip->ref tracks
-//   the number of in-memory pointers to the entry (open
-//   files and current directories). iget() finds or
-//   creates a table entry and increments its ref; iput()
-//   decrements ref.
-//
-// * Valid: the information (type, size, &c) in an inode
-//   table entry is only correct when ip->valid is 1.
-//   ilock() reads the inode from
-//   the disk and sets ip->valid, while iput() clears
-//   ip->valid if ip->ref has fallen to zero.
-//
-// * Locked: file system code may only examine and modify
-//   the information in an inode and its content if it
-//   has first locked the inode.
-//
-// Thus a typical sequence is:
-//   ip = iget(dev, inum)
-//   ilock(ip)
-//   ... examine and modify ip->xxx ...
-//   iunlock(ip)
-//   iput(ip)
-//
-// ilock() is separate from iget() so that system calls can
-// get a long-term reference to an inode (as for an open file)
-// and only lock it for short periods (e.g., in read()).
-// The separation also helps avoid deadlock and races during
-// pathname lookup. iget() increments ip->ref so that the inode
-// stays in the table and pointers to it remain valid.
-//
-// Many internal file system functions expect the caller to
-// have locked the inodes involved; this lets callers create
-// multi-step atomic operations.
-//
-// The itable.lock spin-lock protects the allocation of itable
-// entries. Since ip->ref indicates whether an entry is free,
-// and ip->dev and ip->inum indicate which i-node an entry
-// holds, one must hold itable.lock while using any of those fields.
-//
-// An ip->lock sleep-lock protects all ip-> fields other than ref,
-// dev, and inum.  One must hold ip->lock in order to
-// read or write that inode's ip->valid, ip->size, ip->type, &c.
+// 아이노드는 이름을 제외한 파일 정보를 담는다. 이름은 디렉터리에 저장한다.
+// 디스크의 dinode에는 종류, 크기, 링크 수, 블록 번호가 들어 있다.
+// sb.inodestart부터 순서대로 배치하므로
+// 아이노드 번호로 디스크 위치를 계산할 수 있다.
+
+// 메모리에서는 여러 프로세스가 같은 (dev, inum)에 대해 하나의 inode를 공유한다.
+// 다음 값들은 서로 다른 질문에 답한다.
+//   type   디스크에서 할당된 아이노드인가? 0이면 다시 할당할 수 있다.
+//   nlink  파일 시스템에서 이 아이노드로 연결되는 링크가 몇 개인가?
+//   ref    열린 파일이나 작업 디렉터리 등이 이 메모리 항목을 몇 번 참조하는가?
+//   valid  디스크에서 읽은 속성이 메모리에 준비됐는가?
+// 마지막 이름이 지워져도 열린 파일의 참조가 남아 있으면 데이터는 유지된다.
+
+// 일반적인 사용 순서는 iget → ilock → 내용 접근 → iunlock → iput이다.
+// iget은 참조를 얻어 항목의 재사용을 막고, ilock은 내용을 독점할 때만 사용한다.
+// 둘을 나누면 파일을 열어 둔 동안에도 다른 프로세스가 같은 파일을 읽을 수 있다.
+// 또한 경로 탐색 중 다음 아이노드의 참조를 얻은 뒤 현재 잠금을 먼저 풀 수 있다.
+
+// itable.lock은 테이블의 칸을 배정하고 ref, dev, inum을 보호하는 스핀락이다.
+// ip->lock은 valid, size, type 등의 속성과 파일 내용을 보호하는 슬립락이다.
+// 여러 단계를 한 번에 처리할 수 있도록 아래 함수 중
+// 상당수는 호출자가 잠금을 잡는다.
 
 struct {
   struct spinlock lock;
   struct inode inode[NINODE];
 } itable;
 
+// 테이블 전체의 스핀락과 아이노드별 슬립락을 준비한다.
 void
 iinit()
 {
@@ -193,10 +146,8 @@ iinit()
 
 static struct inode *iget(uint dev, uint inum);
 
-// Allocate an inode on device dev.
-// Mark it as allocated by  giving it type type.
-// Returns an unlocked but allocated and referenced inode,
-// or NULL if there is no free inode.
+// 디스크에서 type이 0인 아이노드를 찾아 요청한 종류로 할당한다.
+// 참조는 있지만 잠기지 않은 아이노드를 반환한다. 빈 칸이 없으면 0을 반환한다.
 struct inode *
 ialloc(uint dev, short type)
 {
@@ -207,10 +158,10 @@ ialloc(uint dev, short type)
   for (inum = 1; inum < sb.ninodes; inum++) {
     bp = bread(dev, IBLOCK(inum, sb));
     dip = (struct dinode *)bp->data + inum % IPB;
-    if (dip->type == 0) { // a free inode
+    if (dip->type == 0) { // 아직 할당되지 않은 아이노드
       memset(dip, 0, sizeof(*dip));
       dip->type = type;
-      log_write(bp); // mark it allocated on the disk
+      log_write(bp); // 할당 사실을 로그에 기록한다.
       brelse(bp);
       return iget(dev, inum);
     }
@@ -220,10 +171,9 @@ ialloc(uint dev, short type)
   return 0;
 }
 
-// Copy a modified in-memory inode to disk.
-// Must be called after every change to an ip->xxx field
-// that lives on disk.
-// Caller must hold ip->lock.
+// 메모리에서 바꾼 영구 속성을 해당 디스크 블록에 복사하고 로그에 등록한다.
+// 디스크에 저장되는 필드를 바꾼 호출자는 ip->lock을
+// 잡은 채 이 함수를 호출해야 한다.
 void
 iupdate(struct inode *ip)
 {
@@ -242,9 +192,8 @@ iupdate(struct inode *ip)
   brelse(bp);
 }
 
-// Find the inode with number inum on device dev
-// and return the in-memory copy. Does not lock
-// the inode and does not read it from disk.
+// (dev, inum)에 해당하는 메모리 항목의 참조를 얻는다.
+// 여기서는 아이노드 내용을 읽거나 잠그지 않는다. 첫 접근 때 ilock()이 읽는다.
 static struct inode *
 iget(uint dev, uint inum)
 {
@@ -252,7 +201,7 @@ iget(uint dev, uint inum)
 
   acquire(&itable.lock);
 
-  // Is the inode already in the table?
+  // 이미 사용 중인 항목이면 같은 구조체의 참조 수만 늘린다.
   empty = 0;
   for (ip = &itable.inode[0]; ip < &itable.inode[NINODE]; ip++) {
     if (ip->ref > 0 && ip->dev == dev && ip->inum == inum) {
@@ -260,11 +209,11 @@ iget(uint dev, uint inum)
       release(&itable.lock);
       return ip;
     }
-    if (empty == 0 && ip->ref == 0) // Remember empty slot.
+    if (empty == 0 && ip->ref == 0) // 첫 빈 칸을 기억한다.
       empty = ip;
   }
 
-  // Recycle an inode entry.
+  // 일치하는 항목이 없어 빈 칸을 재사용한다. 이전 속성은 무효로 표시한다.
   if (empty == 0)
     panic("iget: no inodes");
 
@@ -278,8 +227,7 @@ iget(uint dev, uint inum)
   return ip;
 }
 
-// Increment reference count for ip.
-// Returns ip to enable ip = idup(ip1) idiom.
+// 기존 아이노드의 참조 수를 하나 늘리고 같은 포인터를 반환한다.
 struct inode *
 idup(struct inode *ip)
 {
@@ -289,8 +237,7 @@ idup(struct inode *ip)
   return ip;
 }
 
-// Lock the given inode.
-// Reads the inode from disk if necessary.
+// 아이노드 내용을 잠근다. 아직 유효하지 않으면 디스크에서 한 번 읽어 채운다.
 void
 ilock(struct inode *ip)
 {
@@ -318,7 +265,7 @@ ilock(struct inode *ip)
   }
 }
 
-// Unlock the given inode.
+// 참조는 그대로 둔 채 아이노드 내용에 대한 독점 접근만 끝낸다.
 void
 iunlock(struct inode *ip)
 {
@@ -328,7 +275,7 @@ iunlock(struct inode *ip)
   releasesleep(&ip->lock);
 }
 
-// Mark the on-disk inode free.
+// 디스크상의 type을 0으로 만들어 이 번호를 다시 할당할 수 있게 한다.
 static void
 ifree(uint dev, uint inum)
 {
@@ -339,30 +286,25 @@ ifree(uint dev, uint inum)
   brelse(bp);
 }
 
-// Drop a reference to an in-memory inode.
-// If that was the last reference, the inode table entry can
-// be recycled.
-// If that was the last reference and the inode has no links
-// to it, free the inode (and its content) on disk.
-// All calls to iput() must be inside a transaction in
-// case it has to free the inode.
+// 메모리 참조 하나를 놓는다. 마지막 참조이면서 링크도 없으면
+// 데이터와 아이노드를 회수한다.
+// 디스크 쓰기가 발생할 수 있으므로 iput()은 항상 트랜잭션 안에서 호출한다.
 void
 iput(struct inode *ip)
 {
   acquire(&itable.lock);
 
-  // Last reference of an unlinked inode?  Capture dev/inum before ref--,
-  // since once ref hits 0, ip may be recycled by a concurrent iget()
-  // for a different inum.
+  // ref가 0이 되는 순간 다른 하트의 iget()이 이 칸을 다른 파일에 쓸 수 있다.
+  // 나중에 디스크 아이노드를 해제할 때 쓸 장치와 번호를 지금 복사해 둔다.
   int last = (ip->ref == 1 && ip->valid && ip->nlink == 0);
   uint dev = ip->dev, inum = ip->inum;
 
   if (last) {
-    // ip->ref == 1 means no other process can have ip locked.
+    // 유일한 참조이므로 다른 프로세스가 이 슬립락을 보유하고 있을 수 없다.
     acquiresleep(&ip->lock);
     release(&itable.lock);
 
-    itrunc(ip); // free the data blocks (type stays nonzero on disk)
+    itrunc(ip); // 데이터만 해제하고 디스크의 type은 유지한다.
     ip->valid = 0;
 
     releasesleep(&ip->lock);
@@ -374,10 +316,10 @@ iput(struct inode *ip)
   release(&itable.lock);
 
   if (last)
-    ifree(dev, inum); // now clear type on disk: inum becomes allocatable
+    ifree(dev, inum); // 이제 디스크의 번호도 다시 쓸 수 있다.
 }
 
-// Common idiom: unlock, then put.
+// 잠금을 먼저 풀고 참조를 놓는 두 단계를 묶는다.
 void
 iunlockput(struct inode *ip)
 {
@@ -385,6 +327,9 @@ iunlockput(struct inode *ip)
   iput(ip);
 }
 
+// 부팅 중 링크가 끊긴 채 남아 있는 아이노드를 찾는다. 재부팅 전의 열린 파일은
+// 사라졌으므로 유효한 참조를 하나 만들었다가 iput()으로
+// 놓아 정상 해제 경로를 따른다.
 void
 ireclaim(int dev)
 {
@@ -392,7 +337,7 @@ ireclaim(int dev)
     struct inode *ip = 0;
     struct buf *bp = bread(dev, IBLOCK(inum, sb));
     struct dinode *dip = (struct dinode *)bp->data + inum % IPB;
-    if (dip->type != 0 && dip->nlink == 0) { // is an orphaned inode
+    if (dip->type != 0 && dip->nlink == 0) { // 할당됐지만 링크가 없는 아이노드
       printk("ireclaim: orphaned inode %d\n", inum);
       ip = iget(dev, inum);
     }
@@ -407,16 +352,12 @@ ireclaim(int dev)
   }
 }
 
-// Inode content
-//
-// The content (data) associated with each inode is stored
-// in blocks on the disk. The first NDIRECT block numbers
-// are listed in ip->addrs[].  The next NINDIRECT blocks are
-// listed in block ip->addrs[NDIRECT].
+// 파일의 논리 블록 번호와 디스크 블록 번호를 연결한다.
+// 처음 NDIRECT개는 addrs에 직접 저장한다. 그 뒤 NINDIRECT개는
+// addrs[NDIRECT]가 가리키는 간접 블록 안에서 찾는다.
 
-// Return the disk block address of the nth block in inode ip.
-// If there is no such block, bmap allocates one.
-// returns 0 if out of disk space.
+// 파일의 bn번째 블록이 있는 디스크 블록 번호를 반환한다.
+// 필요한 블록이 없으면 새로 할당하고, 남은 공간이 없으면 0을 반환한다.
 static uint
 bmap(struct inode *ip, uint bn)
 {
@@ -432,10 +373,11 @@ bmap(struct inode *ip, uint bn)
     }
     return addr;
   }
+  // 직접 블록 수를 빼면 간접 블록 안에서 사용할 인덱스가 된다.
   bn -= NDIRECT;
 
   if (bn < NINDIRECT) {
-    // Load indirect block, allocating if necessary.
+    // 간접 블록 자체를 먼저 확보한 다음 그 안에서 데이터 블록 번호를 찾는다.
     if ((addr = ip->addrs[NDIRECT]) == 0) {
       addr = balloc(ip->dev);
       if (addr == 0)
@@ -458,8 +400,7 @@ bmap(struct inode *ip, uint bn)
   panic("bmap: out of range");
 }
 
-// Truncate inode (discard contents).
-// Caller must hold ip->lock.
+// ip->lock을 잡은 채 파일 크기를 0으로 줄인다. 아이노드와 이름은 유지한다.
 void
 itrunc(struct inode *ip)
 {
@@ -474,6 +415,8 @@ itrunc(struct inode *ip)
     }
   }
 
+  // 간접 블록에 기록된 데이터 블록을 모두 해제한 뒤
+  // 번호가 담긴 간접 블록을 해제한다.
   if (ip->addrs[NDIRECT]) {
     bp = bread(ip->dev, ip->addrs[NDIRECT]);
     a = (uint *)bp->data;
@@ -490,8 +433,7 @@ itrunc(struct inode *ip)
   iupdate(ip);
 }
 
-// Copy stat information from inode.
-// Caller must hold ip->lock.
+// 잠근 아이노드에서 사용자에게 공개할 파일 속성만 stat 구조체로 복사한다.
 void
 stati(struct inode *ip, struct stat *st)
 {
@@ -502,10 +444,8 @@ stati(struct inode *ip, struct stat *st)
   st->size = ip->size;
 }
 
-// Read data from inode.
-// Caller must hold ip->lock.
-// If user_dst==1, then dst is a user virtual address;
-// otherwise, dst is a kernel address.
+// 잠근 아이노드의 off부터 최대 n바이트를 읽는다. 파일 끝에서 멈춘다.
+// user_dst가 참이면 dst는 사용자 가상 주소이고, 아니면 커널 주소다.
 int
 readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
 {
@@ -522,6 +462,7 @@ readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
     if (addr == 0)
       break;
     bp = bread(ip->dev, addr);
+    // 남은 요청량과 이 블록 끝까지의 길이 중 작은 쪽만 복사한다.
     m = min(n - tot, BSIZE - off % BSIZE);
     if (either_copyout(user_dst, dst, bp->data + (off % BSIZE), m) == -1) {
       brelse(bp);
@@ -533,13 +474,10 @@ readi(struct inode *ip, int user_dst, uint64 dst, uint off, uint n)
   return tot;
 }
 
-// Write data to inode.
-// Caller must hold ip->lock.
-// If user_src==1, then src is a user virtual address;
-// otherwise, src is a kernel address.
-// Returns the number of bytes successfully written.
-// If the return value is less than the requested n,
-// there was an error of some kind.
+// 잠근 아이노드의 off부터 데이터를 쓴다.
+// user_src가 참이면 사용자 주소에서 읽는다.
+// 파일 끝을 건너뛰거나 최대 크기를 넘는 요청은 거부한다.
+// 도중에 실패하면 요청한 n보다 적은 바이트 수가 반환될 수 있다.
 int
 writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
 {
@@ -558,7 +496,7 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
     bp = bread(ip->dev, addr);
     m = min(n - tot, BSIZE - off % BSIZE);
     if (either_copyin(bp->data + (off % BSIZE), user_src, src, m) == -1) {
-      // Might have partially updated the block, so we need to log it.
+      // 복사 도중 실패해도 블록의 앞부분이 바뀌었을 수 있으므로 로그에 남긴다.
       log_write(bp);
       brelse(bp);
       break;
@@ -570,15 +508,14 @@ writei(struct inode *ip, int user_src, uint64 src, uint off, uint n)
   if (off > ip->size)
     ip->size = off;
 
-  // write the i-node back to disk even if the size didn't change
-  // because the loop above might have called bmap() and added a new
-  // block to ip->addrs[].
+  // 크기가 같아도 bmap()이 새 블록 번호를 추가했을 수 있으므로
+  // 아이노드를 갱신한다.
   iupdate(ip);
 
   return tot;
 }
 
-// Directories
+// 디렉터리 항목의 이름은 널 문자 없이 끝날 수 있어 DIRSIZ바이트까지만 비교한다.
 
 int
 namecmp(const char *s, const char *t)
@@ -586,8 +523,9 @@ namecmp(const char *s, const char *t)
   return strncmp(s, t, DIRSIZ);
 }
 
-// Look for a directory entry in a directory.
-// If found, set *poff to byte offset of entry.
+// 잠긴 디렉터리에서 이름을 찾아 대상 아이노드의 참조를 반환한다.
+// poff가 주어지면 항목을 다시 쓸 수 있도록
+// 디렉터리 안의 바이트 위치를 저장한다.
 struct inode *
 dirlookup(struct inode *dp, char *name, uint *poff)
 {
@@ -603,7 +541,8 @@ dirlookup(struct inode *dp, char *name, uint *poff)
     if (de.inum == 0)
       continue;
     if (namecmp(name, de.name) == 0) {
-      // entry matches path element
+      // 현재 디렉터리 자신을 가리키는 점(.)일 수도 있으므로
+      // 여기서 대상을 다시 잠그지 않는다.
       if (poff)
         *poff = off;
       inum = de.inum;
@@ -614,8 +553,8 @@ dirlookup(struct inode *dp, char *name, uint *poff)
   return 0;
 }
 
-// Write a new directory entry (name, inum) into the directory dp.
-// Returns 0 on success, -1 on failure (e.g. out of disk blocks).
+// 디렉터리 dp에 이름과 아이노드 번호를 연결하는 항목을 쓴다.
+// 성공하면 0, 중복된 이름이거나 공간이 부족하면 -1을 반환한다.
 int
 dirlink(struct inode *dp, char *name, uint inum)
 {
@@ -623,13 +562,13 @@ dirlink(struct inode *dp, char *name, uint inum)
   struct dirent de;
   struct inode *ip;
 
-  // Check that name is not present.
+  // 같은 이름이 이미 있다면 조회하면서 얻은 참조를 놓고 실패한다.
   if ((ip = dirlookup(dp, name, 0)) != 0) {
     iput(ip);
     return -1;
   }
 
-  // Look for an empty dirent.
+  // 지워진 항목을 재사용하고, 빈자리가 없으면 디렉터리 끝에 추가한다.
   for (off = 0; off < dp->size; off += sizeof(de)) {
     if (readi(dp, 0, (uint64)&de, off, sizeof(de)) != sizeof(de))
       panic("dirlink read");
@@ -645,20 +584,13 @@ dirlink(struct inode *dp, char *name, uint inum)
   return 0;
 }
 
-// Paths
+// 경로 탐색
 
-// Copy the next path element from path into name.
-// Return a pointer to the element following the copied one.
-// The returned path has no leading slashes,
-// so the caller can check *path=='\0' to see if the name is the last one.
-// If no name to remove, return 0.
-//
-// Examples:
-//   skipelem("a/bb/c", name) = "bb/c", setting name = "a"
-//   skipelem("///a//bb", name) = "bb", setting name = "a"
-//   skipelem("a", name) = "", setting name = "a"
-//   skipelem("", name) = skipelem("////", name) = 0
-//
+// 경로의 다음 구성 요소를 name에 복사하고
+// 남은 경로를 가리키는 포인터를 반환한다.
+// 구분자 /가 연달아 나와도 모두 건너뛴다. 예를 들어 "///a//bb"에서 name은 "a",
+// 남은 경로는 "bb"다. 마지막 이름까지 읽으면 빈 문자열을 가리킨다.
+// 처음부터 꺼낼 이름이 없으면 포인터 0을 반환한다.
 static char *
 skipelem(char *path, char *name)
 {
@@ -684,10 +616,9 @@ skipelem(char *path, char *name)
   return path;
 }
 
-// Look up and return the inode for a path name.
-// If parent != 0, return the inode for the parent and copy the final
-// path element into name, which must have room for DIRSIZ bytes.
-// Must be called inside a transaction since it calls iput().
+// 절대 경로는 루트에서, 상대 경로는 현재 작업 디렉터리에서 출발한다.
+// nameiparent가 참이면 마지막 이름을 name에 남기고 부모의 참조를 반환한다.
+// 탐색 중 iput()을 호출하므로 트랜잭션 안에서 실행해야 한다.
 static struct inode *
 namex(char *path, int nameiparent, char *name)
 {
@@ -709,7 +640,7 @@ namex(char *path, int nameiparent, char *name)
       return 0;
     }
     if (nameiparent && *path == '\0') {
-      // Stop one level early.
+      // 마지막 이름을 찾기 직전에 멈춰 부모 디렉터리를 돌려준다.
       iunlock(ip);
       return ip;
     }
@@ -717,6 +648,7 @@ namex(char *path, int nameiparent, char *name)
       iunlockput(ip);
       return 0;
     }
+    // 다음 아이노드를 잠그기 전에 현재 디렉터리의 잠금과 참조를 놓는다.
     iunlockput(ip);
     ip = next;
   }
@@ -727,6 +659,7 @@ namex(char *path, int nameiparent, char *name)
   return ip;
 }
 
+// 경로의 마지막 항목까지 따라가 잠기지 않은 아이노드 참조를 얻는다.
 struct inode *
 namei(char *path)
 {
@@ -734,6 +667,7 @@ namei(char *path)
   return namex(path, 0, name);
 }
 
+// 생성과 삭제를 위해 부모 디렉터리와 그 안에서 사용할 마지막 이름을 얻는다.
 struct inode *
 nameiparent(char *path, char *name)
 {

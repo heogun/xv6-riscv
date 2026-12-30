@@ -1,3 +1,5 @@
+# 편집기 임시 파일과 빌드 과정에서 생성되는 목적 파일,
+# 실행 파일, 디스크 이미지를 제외한다.
 *~
 _*
 *.o
@@ -7,6 +9,7 @@ _*
 *.img
 /mkfs/mkfs
 /kernel/kernel
+# 시스템 호출 코드와 디버거 설정은 Makefile이 원본에서 생성한다.
 /user/usys.S
 .gdbinit
 TAGS

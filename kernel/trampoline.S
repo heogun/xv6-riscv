@@ -1,13 +1,11 @@
         #
-        # low-level code to handle traps from user space into
-        # the kernel, and returns from kernel to user.
+        # 사용자 모드에서 커널로 진입하는 uservec와 사용자
+        # 모드로 복귀하는 userret이다.
         #
-        # the kernel maps the page holding this code
-        # at the same virtual address (TRAMPOLINE)
-        # in user and kernel space so that it continues
-        # to work when it switches page tables.
-        # kernel.ld causes this code to start at 
-        # a page boundary.
+        # kernel.ld는 이 코드를 페이지 경계에 배치한다. 커널과 각 프로세스는
+        # 같은 물리 페이지를 같은 가상 주소(TRAMPOLINE)에 매핑한다.
+        # 덕분에 satp를 바꾼 직후에도 다음 명령어를 같은
+        # 위치에서 가져올 수 있다.
         #
 
 #include "riscv.h"
@@ -20,22 +18,20 @@ trampoline:
 .globl uservec
 uservec:    
 	#
-        # trap.c sets stvec to point here, so
-        # traps from user space start here,
-        # in supervisor mode, but with a
-        # user page table.
+        # trap.c가 stvec에 등록한 진입점이다. 트랩 직후 권한은 이미 S 모드지만
+        # 페이지 테이블과 스택 포인터는 여전히 사용자 프로그램의 것이다.
         #
 
-        # save user a0 in sscratch so
-        # a0 can be used to get at TRAPFRAME.
+        # 트랩 프레임 주소를 담을 레지스터가 필요하므로
+        # 사용자 a0를 sscratch에 잠시 보관한다.
         csrw sscratch, a0
 
-        # each process has a separate p->trapframe memory area,
-        # but it's mapped to the same virtual address
-        # (TRAPFRAME) in every process's user page table.
+        # TRAPFRAME은 모든 프로세스에서 같은 가상 주소다.
+        # 각 페이지 테이블은 이 주소를 자기 프로세스의 p->trapframe에 연결한다.
         li a0, TRAPFRAME
         
-        # save the user registers in TRAPFRAME
+        # proc.h의 struct trapframe에 적힌 바이트 오프셋을 따라
+        # 사용자 레지스터를 저장한다.
         sd ra, 40(a0)
         sd sp, 48(a0)
         sd gp, 56(a0)
@@ -67,52 +63,54 @@ uservec:
         sd t5, 272(a0)
         sd t6, 280(a0)
 
-	# save the user a0 in p->trapframe->a0
+	# t0를 이미 저장했으므로 이를 이용해 사용자 a0도 제자리에 옮긴다.
         csrr t0, sscratch
         sd t0, 112(a0)
 
-        # initialize kernel stack pointer, from p->trapframe->kernel_sp
+        # prepare_return()이 기록한 커널 스택의 위쪽 끝을 sp로 삼는다.
         ld sp, 8(a0)
 
-        # make tp hold the current hartid, from p->trapframe->kernel_hartid
+        # tp를 현재 하트의 식별자로 바꿔 cpuid()가 읽을 수 있게 한다.
         ld tp, 32(a0)
 
-        # load the address of usertrap(), from p->trapframe->kernel_trap
+        # 페이지 테이블 전환 후 호출할 usertrap()의 주소를 읽는다.
         ld t0, 16(a0)
 
-        # fetch the kernel page table address, from p->trapframe->kernel_satp.
+        # 커널 페이지 테이블을 선택할 satp 값을 미리 읽는다.
         ld t1, 0(a0)
 
-        # wait for any previous memory operations to complete, so that
-        # they use the user page table.
+        # 앞선 사용자 페이지 테이블을 통한 메모리 접근과 이후
+        # 주소 변환의 순서를 보장한다.
         sfence.vma zero, zero
 
-        # install the kernel page table.
+        # 커널 페이지 테이블로 전환한다.
         csrw satp, t1
 
-        # flush now-stale user entries from the TLB.
+        # 이전 사용자 주소 변환이 TLB에 남지 않게 한다.
         sfence.vma zero, zero
 
-        # call usertrap()
+        # 커널 스택과 주소 공간이 준비됐으므로 C 함수 usertrap()을 호출한다.
         jalr t0
 
 .globl userret
 userret:
-        # usertrap() returns here, with user satp in a0.
-        # return from kernel to user.
+        # usertrap()에서 돌아오거나 forkret()에서 처음 진입한다.
+        # 두 경로 모두 a0로 사용자 페이지 테이블의 satp 값을 전달한다.
 
-        # flush icache, in case this is the first time
-        # we're running this proc on this hart.
+        # 이 하트에서 처음 실행하는 프로그램일 수도 있다. 메모리에 기록한 코드가
+        # 이후 명령어 인출에 반영되게 한다.
         fence.i
 
-        # switch to the user page table.
+        # satp 변경 전후에 주소 변환을 동기화하고
+        # 사용자 페이지 테이블로 전환한다.
         sfence.vma zero, zero
         csrw satp, a0
         sfence.vma zero, zero
 
         li a0, TRAPFRAME
 
-        # restore all but a0 from TRAPFRAME
+        # a0는 트랩 프레임의 기준 주소로 계속 사용하므로
+        # 다른 레지스터부터 복원한다.
         ld ra, 40(a0)
         ld sp, 48(a0)
         ld gp, 56(a0)
@@ -144,9 +142,9 @@ userret:
         ld t5, 272(a0)
         ld t6, 280(a0)
 
-	# restore user a0
+	# 마지막으로 a0를 복원한다. 시스템 호출이라면 여기에 반환값이 들어 있다.
         ld a0, 112(a0)
         
-        # return to user mode and user pc.
-        # prepare_return() sets up sstatus and sepc.
+        # prepare_return()이 설정한 sstatus와 sepc에 따라
+        # 사용자 모드로 돌아간다.
         sret

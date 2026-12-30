@@ -1,4 +1,5 @@
-// System call numbers
+// 사용자 측 usys.pl과 커널의 syscall.c가 공유하는 시스템 호출 번호다.
+// 사용자 코드가 a7에 번호를 넣으면 커널은 같은 번호로 처리 함수를 찾는다.
 #define SYS_fork   1
 #define SYS_exit   2
 #define SYS_wait   3

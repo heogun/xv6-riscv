@@ -1,6 +1,5 @@
-//
-// formatted console output -- printk, panic.
-//
+// 커널 메시지를 형식에 맞춰 콘솔로 출력한다.
+// 커널이 실행을 계속할 수 없으면 panic을 호출한다.
 
 #include <stdarg.h>
 
@@ -15,16 +14,17 @@
 #include "defs.h"
 #include "proc.h"
 
-volatile int panicking = 0; // printing a panic message
-volatile int panicked = 0;  // spinning forever at end of a panic
+volatile int panicking = 0; // 오류 메시지를 출력하는 중
+volatile int panicked = 0;  // 출력까지 마치고 정지한 상태
 
-// lock to avoid interleaving concurrent printk's.
+// 여러 하트의 printk 출력이 한 문장 안에서 뒤섞이지 않도록 보호한다.
 static struct {
   struct spinlock lock;
 } pr;
 
 static char digits[] = "0123456789abcdef";
 
+// 나머지를 구하면 낮은 자리부터 나오므로 버퍼에 모아 역순으로 출력한다.
 static void
 printint(long long xx, int base, int sign)
 {
@@ -49,6 +49,7 @@ printint(long long xx, int base, int sign)
     consputc(buf[i]);
 }
 
+// 주소는 0x 뒤에 16진수 한 자리씩, 상위 4비트부터 고정 폭으로 출력한다.
 static void
 printptr(uint64 x)
 {
@@ -59,7 +60,8 @@ printptr(uint64 x)
     consputc(digits[x >> (sizeof(uint64) * 8 - 4)]);
 }
 
-// Print to the console.
+// 일반 문자는 그대로 내보내고 % 뒤의 형식과 길이
+// 지정자에 맞춰 가변 인자를 꺼낸다.
 int
 printk(char *fmt, ...)
 {
@@ -67,6 +69,8 @@ printk(char *fmt, ...)
   int i, cx, c0, c1, c2;
   char *s;
 
+  // panic 경로에서는 이미 출력 잠금을 보유한 채 멈췄을 수
+  // 있어 잠금 획득을 건너뛴다.
   if (panicking == 0)
     acquire(&pr.lock);
 
@@ -121,7 +125,7 @@ printk(char *fmt, ...)
     } else if (c0 == 0) {
       break;
     } else {
-      // Print unknown % sequence to draw attention.
+      // 지원하지 않는 지정자는 실수가 드러나도록 그대로 출력한다.
       consputc('%');
       consputc(c0);
     }
@@ -134,17 +138,19 @@ printk(char *fmt, ...)
   return 0;
 }
 
+// 복구할 수 없는 커널 오류를 알린 뒤 더 이상 실행을 진행하지 않는다.
 void
 panic(char *s)
 {
   panicking = 1;
   printk("panic: ");
   printk("%s\n", s);
-  panicked = 1; // freeze uart output from other CPUs
+  panicked = 1; // 다른 하트의 UART 출력도 멈춘다.
   for (;;)
     ;
 }
 
+// 여러 하트에서 printk를 사용하기 전에 출력 잠금을 초기화한다.
 void
 printkinit(void)
 {

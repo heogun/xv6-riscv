@@ -1,6 +1,9 @@
+# make qemu-gdb가 만든 디버깅 대상에 접속하고 커널의 심벌 정보를 불러온다.
 set confirm off
 set architecture riscv:rv64
+# Makefile이 이 주소의 포트를 사용자별 GDBPORT 값으로 교체한다.
 target remote 127.0.0.1:1234
 symbol-file kernel/kernel
 set disassemble-next-line auto
+# 길이가 2바이트인 RISC-V 압축 명령어에도 중단점을 설정할 수 있게 한다.
 set riscv use-compressed-breakpoints yes

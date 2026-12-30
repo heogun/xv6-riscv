@@ -1,6 +1,8 @@
+# 헤더 순서와 주석의 줄바꿈을 유지한다. 일부 헤더는 앞선 선언에 의존한다.
 SortIncludes: Never
 ReflowComments: Never
 
+# 함수 정의에서는 반환형과 여는 중괄호를 각각 별도 줄에 둔다.
 BreakAfterReturnType: TopLevelDefinitions
 BreakBeforeBraces: Custom
 BraceWrapping:

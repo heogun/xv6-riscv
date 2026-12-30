@@ -2,6 +2,8 @@
 #include "kernel/stat.h"
 #include "user/user.h"
 
+// 인자로 받은 PID를 차례로 정수로 바꿔 종료를 요청한다.
+// 대상이 종료할 때까지 기다리지는 않는다.
 int
 main(int argc, char **argv)
 {

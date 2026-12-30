@@ -1,6 +1,8 @@
+// RISC-V 제어·상태 레지스터(CSR)와 Sv39 페이지 테이블의 비트 배치다.
+// r_은 읽기, w_는 쓰기다. 어셈블리에서도 쓸 매크로는 조건부 영역 밖에 둔다.
 #ifndef __ASSEMBLER__
 
-// which hart (core) is this?
+// 현재 명령어를 실행하는 하드웨어 스레드(하트)의 식별자를 읽는다.
 static inline uint64
 r_mhartid()
 {
@@ -9,9 +11,9 @@ r_mhartid()
   return x;
 }
 
-// Machine Status Register, mstatus
+// 머신 모드 상태 레지스터 mstatus
 
-#define MSTATUS_MPP_MASK (3L << 11) // previous mode.
+#define MSTATUS_MPP_MASK (3L << 11) // mret이 복원할 권한 수준
 #define MSTATUS_MPP_M    (3L << 11)
 #define MSTATUS_MPP_S    (1L << 11)
 #define MSTATUS_MPP_U    (0L << 11)
@@ -30,22 +32,20 @@ w_mstatus(uint64 x)
   asm volatile("csrw mstatus, %0" : : "r"(x));
 }
 
-// machine exception program counter, holds the
-// instruction address to which a return from
-// exception will go.
+// mepc는 머신 모드에서 mret을 실행한 뒤 이어갈 명령어 주소다.
 static inline void
 w_mepc(uint64 x)
 {
   asm volatile("csrw mepc, %0" : : "r"(x));
 }
 
-// Supervisor Status Register, sstatus
+// 슈퍼바이저 모드 상태 레지스터 sstatus
 
-#define SSTATUS_SPP  (1L << 8) // Previous mode, 1=Supervisor, 0=User
-#define SSTATUS_SPIE (1L << 5) // Supervisor Previous Interrupt Enable
-#define SSTATUS_UPIE (1L << 4) // User Previous Interrupt Enable
-#define SSTATUS_SIE  (1L << 1) // Supervisor Interrupt Enable
-#define SSTATUS_UIE  (1L << 0) // User Interrupt Enable
+#define SSTATUS_SPP  (1L << 8) // 이전 모드(1은 S, 0은 U)
+#define SSTATUS_SPIE (1L << 5) // 트랩 직전의 S 모드 인터럽트 허용 상태
+#define SSTATUS_UPIE (1L << 4) // 이전 U 모드 인터럽트 허용 상태
+#define SSTATUS_SIE  (1L << 1) // S 모드 인터럽트 허용
+#define SSTATUS_UIE  (1L << 0) // U 모드 인터럽트 허용
 
 static inline uint64
 r_sstatus()
@@ -61,18 +61,22 @@ w_sstatus(uint64 x)
   asm volatile("csrw sstatus, %0" : : "r"(x));
 }
 
+// 지정한 비트만 켠다. 나머지 상태 비트는 보존한다.
 static inline void
 s_sstatus(uint64 x)
 {
   __asm__ __volatile__("csrs sstatus, %0" ::"rK"(x) : "memory");
 }
 
+// 지정한 비트만 끈다.
 static inline void
 c_sstatus(uint64 x)
 {
   __asm__ __volatile__("csrc sstatus, %0" ::"rK"(x) : "memory");
 }
 
+// 이전 값을 읽고 지정한 비트를 한 명령으로 끈다.
+// push_off()가 이전 SIE를 기억할 때 쓴다.
 static inline uint64
 rc_sstatus(uint64 x)
 {
@@ -80,7 +84,7 @@ rc_sstatus(uint64 x)
   return x;
 }
 
-// Supervisor Interrupt Pending
+// sip의 각 비트는 처리를 기다리는 인터럽트를 나타낸다.
 static inline uint64
 r_sip()
 {
@@ -95,9 +99,9 @@ w_sip(uint64 x)
   asm volatile("csrw sip, %0" : : "r"(x));
 }
 
-// Supervisor Interrupt Enable
-#define SIE_SEIE (1L << 9) // external
-#define SIE_STIE (1L << 5) // timer
+// sie는 sstatus의 전체 허용 비트와 별개로 인터럽트 종류별 수신을 제어한다.
+#define SIE_SEIE (1L << 9) // 외부 장치
+#define SIE_STIE (1L << 5) // 타이머
 static inline uint64
 r_sie()
 {
@@ -112,8 +116,8 @@ w_sie(uint64 x)
   asm volatile("csrw sie, %0" : : "r"(x));
 }
 
-// Machine-mode Interrupt Enable
-#define MIE_STIE (1L << 5) // supervisor timer
+// 머신 모드의 인터럽트 허용 레지스터
+#define MIE_STIE (1L << 5) // S 모드 타이머
 static inline uint64
 r_mie()
 {
@@ -128,9 +132,8 @@ w_mie(uint64 x)
   asm volatile("csrw mie, %0" : : "r"(x));
 }
 
-// supervisor exception program counter, holds the
-// instruction address to which a return from
-// exception will go.
+// 트랩 진입 시 하드웨어가 sepc에 명령어 주소를 저장한다.
+// sret은 복귀 시점의 sepc에서 실행을 이어 간다.
 static inline void
 w_sepc(uint64 x)
 {
@@ -145,7 +148,7 @@ r_sepc()
   return x;
 }
 
-// Machine Exception Delegation
+// medeleg는 어떤 예외를 S 모드에 위임할지 정한다.
 static inline uint64
 r_medeleg()
 {
@@ -160,7 +163,7 @@ w_medeleg(uint64 x)
   asm volatile("csrw medeleg, %0" : : "r"(x));
 }
 
-// Machine Interrupt Delegation
+// mideleg는 어떤 인터럽트를 S 모드에 위임할지 정한다.
 static inline uint64
 r_mideleg()
 {
@@ -175,8 +178,7 @@ w_mideleg(uint64 x)
   asm volatile("csrw mideleg, %0" : : "r"(x));
 }
 
-// Supervisor Trap-Vector Base Address
-// low two bits are mode.
+// stvec는 S 모드 트랩의 진입점을 가리킨다. 하위 두 비트는 벡터 방식을 정한다.
 static inline void
 w_stvec(uint64 x)
 {
@@ -191,7 +193,8 @@ r_stvec()
   return x;
 }
 
-// Supervisor Timer Comparison Register
+// time이 stimecmp 이상이면 타이머 인터럽트가 대기 상태가 된다.
+// 아래에서는 레지스터 이름 대신 같은 뜻의 CSR 번호 0x14d를 쓴다.
 static inline uint64
 r_stimecmp()
 {
@@ -208,7 +211,8 @@ w_stimecmp(uint64 x)
   asm volatile("csrw 0x14d, %0" : : "r"(x));
 }
 
-// Machine Environment Configuration Register
+// 머신 모드 환경 설정 레지스터 menvcfg(0x30a)에서 S 모드 타이머 사용과
+// 페이지 테이블의 접근·쓰기 비트 자동 갱신을 제어한다.
 
 #define MENVCFG_STCE (1L << 63)
 #define MENVCFG_ADUE (1L << 61)
@@ -229,7 +233,7 @@ w_menvcfg(uint64 x)
   asm volatile("csrw 0x30a, %0" : : "r"(x));
 }
 
-// Physical Memory Protection
+// 물리 메모리 보호(PMP) 영역의 권한과 주소 경계를 설정한다.
 static inline void
 w_pmpcfg0(uint64 x)
 {
@@ -242,13 +246,13 @@ w_pmpaddr0(uint64 x)
   asm volatile("csrw pmpaddr0, %0" : : "r"(x));
 }
 
-// use riscv's sv39 page table scheme.
+// satp의 상위 모드 필드에 8을 넣으면 3단계 주소 변환 방식인 Sv39를 사용한다.
 #define SATP_SV39 (8L << 60)
 
+// 루트 페이지 테이블의 물리 주소를 4 KiB로 나눈 페이지 번호를 넣는다.
 #define MAKE_SATP(pagetable) (SATP_SV39 | (((uint64)pagetable) >> 12))
 
-// supervisor address translation and protection;
-// holds the address of the page table.
+// satp를 바꿀 때는 이전 주소 변환이 남지 않도록 sfence.vma도 실행한다.
 static inline void
 w_satp(uint64 x)
 {
@@ -263,7 +267,7 @@ r_satp()
   return x;
 }
 
-// Supervisor Trap Cause
+// scause의 최상위 비트는 인터럽트 여부를, 나머지 비트는 원인 번호를 나타낸다.
 static inline uint64
 r_scause()
 {
@@ -272,7 +276,7 @@ r_scause()
   return x;
 }
 
-// Supervisor Trap Value
+// stval은 트랩의 부가 정보를 담는다. 페이지 폴트라면 문제가 된 가상 주소다.
 static inline uint64
 r_stval()
 {
@@ -281,7 +285,7 @@ r_stval()
   return x;
 }
 
-// Machine-mode Counter-Enable
+// mcounteren으로 낮은 권한 수준에서 읽을 수 있는 카운터를 지정한다.
 static inline void
 w_mcounteren(uint64 x)
 {
@@ -296,7 +300,7 @@ r_mcounteren()
   return x;
 }
 
-// machine-mode cycle counter
+// 타이머 인터럽트의 다음 시점을 계산할 때 쓰는 시간 카운터다.
 static inline uint64
 r_time()
 {
@@ -305,21 +309,21 @@ r_time()
   return x;
 }
 
-// enable device interrupts
+// 현재 하트에서 S 모드 인터럽트를 허용한다.
 static inline void
 intr_on()
 {
   s_sstatus(SSTATUS_SIE);
 }
 
-// disable device interrupts
+// 현재 하트에서 S 모드 인터럽트를 막는다.
 static inline void
 intr_off()
 {
   c_sstatus(SSTATUS_SIE);
 }
 
-// are device interrupts enabled?
+// 현재 하트의 SIE 비트가 켜져 있는지 확인한다.
 static inline int
 intr_get()
 {
@@ -327,6 +331,7 @@ intr_get()
   return (x & SSTATUS_SIE) != 0;
 }
 
+// 현재 스택 포인터를 읽는다.
 static inline uint64
 r_sp()
 {
@@ -335,8 +340,8 @@ r_sp()
   return x;
 }
 
-// read and write tp, the thread pointer, which xv6 uses to hold
-// this core's hartid (core number), the index into cpus[].
+// 커널은 스레드 포인터 tp에 cpus[]의 인덱스인 하트 식별자를 보관한다.
+// 사용자 모드의 tp는 트랩 프레임에 따로 저장한다.
 static inline uint64
 r_tp()
 {
@@ -351,6 +356,7 @@ w_tp(uint64 x)
   asm volatile("mv tp, %0" : : "r"(x));
 }
 
+// 호출한 쪽으로 돌아갈 주소가 담긴 ra를 읽는다.
 static inline uint64
 r_ra()
 {
@@ -359,22 +365,22 @@ r_ra()
   return x;
 }
 
-// flush the TLB.
+// 현재 하트에서 페이지 테이블 변경을 이후 주소 변환에 반영한다.
 static inline void
 sfence_vma()
 {
-  // the zero, zero means flush all TLB entries.
+  // 두 피연산자가 모두 zero이면 이 하트의 주소 변환 캐시(TLB) 전체를 비운다.
   asm volatile("sfence.vma zero, zero" ::: "memory");
 }
 
-// fence for memory-mapped IO
+// 장치 레지스터 접근과 일반 메모리 접근이 이 경계를 넘어 재정렬되지 않게 한다.
 static inline void
 io_fence()
 {
   asm volatile("fence iorw, iorw" ::: "memory");
 }
 
-// fence for icache
+// 이 하트가 이후 명령어를 가져올 때 앞서 메모리에 쓴 코드를 볼 수 있게 한다.
 static inline void
 icache_fence()
 {
@@ -382,36 +388,39 @@ icache_fence()
 }
 
 typedef uint64 pte_t;
-typedef uint64 *pagetable_t; // 512 PTEs
+typedef uint64 *pagetable_t; // 한 페이지에 8바이트 항목 512개
 
 #endif // __ASSEMBLER__
 
-#define PGSIZE  4096 // bytes per page
-#define PGSHIFT 12   // bits of offset within a page
+#define PGSIZE  4096 // 한 페이지의 바이트 수
+#define PGSHIFT 12   // 페이지 안의 오프셋 비트 수
 
+// 페이지 경계에 맞춰 크기를 올림하거나 주소를 해당 페이지 시작 위치로 내린다.
 #define PGROUNDUP(sz)  (((sz) + PGSIZE - 1) & ~(PGSIZE - 1))
 #define PGROUNDDOWN(a) (((a)) & ~(PGSIZE - 1))
 
-#define PTE_V (1L << 0) // valid
+// V는 유효 여부, R·W·X는 각각 읽기·쓰기·실행 권한이다.
+#define PTE_V (1L << 0) // 유효한 항목
 #define PTE_R (1L << 1)
 #define PTE_W (1L << 2)
 #define PTE_X (1L << 3)
-#define PTE_U (1L << 4) // user can access
+#define PTE_U (1L << 4) // 사용자 모드 접근 허용
 
-// shift a physical address to the right place for a PTE.
+// 물리 주소의 하위 12비트를 버리고 페이지 번호를 PTE의 10번 비트부터 넣는다.
+// 반대로 PTE2PA는 하위 10비트의 플래그를 떼고 페이지 시작 주소를 복원한다.
 #define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)
 
 #define PTE2PA(pte) (((pte) >> 10) << 12)
 
 #define PTE_FLAGS(pte) ((pte) & 0x3FF)
 
-// extract the three 9-bit page table indices from a virtual address.
-#define PXMASK         0x1FF // 9 bits
+// 가상 주소에서 각 단계의 인덱스 9비트를 꺼낸다.
+// walk()는 2 → 1 → 0 순서로 내려간다.
+#define PXMASK         0x1FF // 한 단계의 9비트 마스크
 #define PXSHIFT(level) (PGSHIFT + (9 * (level)))
 #define PX(level, va)  ((((uint64)(va)) >> PXSHIFT(level)) & PXMASK)
 
-// one beyond the highest possible virtual address.
-// MAXVA is actually one bit less than the max allowed by
-// Sv39, to avoid having to sign-extend virtual addresses
-// that have the high bit set.
+// MAXVA는 xv6가 사용하는 가상 주소 범위의 끝으로, 그 자체는 포함하지 않는다.
+// Sv39의 38번 비트가 1이면 상위 비트까지 부호를 확장해야 하므로
+// xv6는 이 비트가 0인 아래쪽 절반만 쓴다.
 #define MAXVA (1L << (9 + 9 + 9 + 12 - 1))

@@ -1,3 +1,4 @@
+# 푸시와 풀 리퀘스트가 발생하면 두 운영체제에서 빌드를 검사한다.
 on: [push, pull_request]
 
 jobs:
@@ -6,11 +7,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu qemu-system-riscv clang-format bc
+      # 서식 적용 후 차이가 없어야 한다.
+      # 이어서 QEMU로 사용자 검사와 장애 복구 검사를 실행한다.
       - run: make fmt && git diff --exit-code
       - run: make kernel/kernel fs.img
       - run: ./test-xv6.py usertests
       - run: ./test-xv6.py crash
 
+  # macOS에서는 별도의 교차 컴파일 도구로 커널과
+  # 디스크 이미지 생성까지 검사한다.
   macos:
     runs-on: macos-latest
     steps:

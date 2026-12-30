@@ -1,3 +1,7 @@
+// 트랩이 발생한 모드에 따라 진입 경로가 다르다.
+// 사용자 모드는 trampoline.S → usertrap(),
+// 커널은 kernelvec.S → kerneltrap()을 거친다.
+
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -11,29 +15,27 @@ uint ticks;
 
 extern char trampoline[], uservec[];
 
-// in kernelvec.S, calls kerneltrap().
+// kernelvec.S가 레지스터를 저장한 뒤 kerneltrap()을 호출한다.
 void kernelvec();
 
 extern int devintr();
 
+// 모든 하트가 함께 읽는 경과 시간 ticks의 잠금을 초기화한다.
 void
 trapinit(void)
 {
   initlock(&tickslock, "time");
 }
 
-// set up to take exceptions and traps while in the kernel.
+// 커널 실행 중 트랩이 발생하면 이 하트의 stvec에 지정한 kernelvec로 진입한다.
 void
 trapinithart(void)
 {
   w_stvec((uint64)kernelvec);
 }
 
-//
-// handle an interrupt, exception, or system call from user space.
-// called from, and returns to, trampoline.S
-// return value is user satp for trampoline.S to switch to.
-//
+// 사용자 모드에서 발생한 시스템 호출, 장치 인터럽트, 예외를 구분해 처리한다.
+// 처리를 마치면 trampoline.S가 설치할 사용자 satp 값을 반환한다.
 uint64
 usertrap(void)
 {
@@ -42,36 +44,36 @@ usertrap(void)
   if ((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
 
-  // send interrupts and exceptions to kerneltrap(),
-  // since we're now in the kernel.
+  // 이제 커널에서 실행 중이다. 여기서 발생하는 트랩은 kernelvec가 받아야 한다.
   w_stvec((uint64)kernelvec); //DOC: kernelvec
 
   struct proc *p = myproc();
 
-  // save user program counter.
+  // 다음 트랩이 sepc를 덮어쓰기 전에 사용자 복귀 주소를 보관한다.
   p->trapframe->epc = r_sepc();
 
   if (r_scause() == 8) {
-    // system call
+    // 사용자 모드의 ecall은 예외 번호 8을 발생시킨다.
 
     if (killed(p))
       kexit(-1);
 
-    // sepc points to the ecall instruction,
-    // but we want to return to the next instruction.
+    // sepc는 ecall 자체를 가리킨다. 같은 호출을 반복하지 않도록
+    // 4바이트 길이의 ecall을 건너뛴다.
     p->trapframe->epc += 4;
 
-    // an interrupt will change sepc, scause, and sstatus,
-    // so enable only now that we're done with those registers.
+    // sepc, scause, sstatus에서 필요한 정보를 모두 읽은 뒤에
+    // 인터럽트를 허용한다.
     intr_on();
 
     syscall();
   } else if ((which_dev = devintr()) != 0) {
-    // ok
+    // devintr()가 처리했다. 타이머인 경우 아래에서 CPU를 양보한다.
   } else if ((r_scause() == 15 || r_scause() == 13) &&
              vmfault(p->pagetable, p->sz, r_stval(),
                      (r_scause() == 13) ? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
+    // 읽기(13) 또는 쓰기(15) 폴트를 지연 할당으로 해결했다.
+    // epc를 그대로 두어 같은 명령어를 다시 실행한다.
   } else {
     printk("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
@@ -81,58 +83,53 @@ usertrap(void)
   if (killed(p))
     kexit(-1);
 
-  // give up the CPU if this is a timer interrupt.
+  // 타이머 틱마다 다른 프로세스에도 실행 기회를 준다.
   if (which_dev == 2)
     yield();
 
   prepare_return();
 
-  // the user page table to switch to, for trampoline.S
+  // 복귀 시점에 사용할 사용자 페이지 테이블을 satp 형식으로 만든다.
   uint64 satp = MAKE_SATP(p->pagetable);
 
-  // return to trampoline.S; satp value in a0.
+  // C 반환값은 a0를 통해 trampoline.S의 userret으로 전달된다.
   return satp;
 }
 
-//
-// set up trapframe and control registers for a return to user space
-//
+// 이번 사용자 모드 복귀와 다음 커널 진입에 쓸 레지스터를 준비한다.
 void
 prepare_return(void)
 {
   struct proc *p = myproc();
 
-  // we're about to switch the destination of traps from
-  // kerneltrap() to usertrap(). because a trap from kernel
-  // code to usertrap would be a disaster, turn off interrupts.
+  // stvec를 사용자용 진입점으로 바꾼 뒤 커널에서 인터럽트가 발생하면
+  // uservec가 커널 상태를 사용자 상태로 오인한다. 전환 전에 인터럽트를 막는다.
   intr_off();
 
-  // send syscalls, interrupts, and exceptions to uservec in trampoline.S
+  // 공통 가상 주소 TRAMPOLINE에 uservec의 오프셋을 더해 진입점을 구한다.
   uint64 trampoline_uservec = TRAMPOLINE + (uservec - trampoline);
   w_stvec(trampoline_uservec);
 
-  // set up trapframe values that uservec will need when
-  // the process next traps into the kernel.
-  p->trapframe->kernel_satp = r_satp();         // kernel page table
-  p->trapframe->kernel_sp = p->kstack + PGSIZE; // process's kernel stack
+  // 다음 트랩에서 uservec는 아직 사용자 페이지 테이블을 쓴다.
+  // 커널로 넘어가는 데 필요한 값들을 트랩 프레임에서 읽을 수 있게 한다.
+  p->trapframe->kernel_satp = r_satp();         // 커널 주소 변환 설정
+  p->trapframe->kernel_sp = p->kstack + PGSIZE; // 커널 스택의 위쪽 경계
   p->trapframe->kernel_trap = (uint64)usertrap;
-  p->trapframe->kernel_hartid = r_tp(); // hartid for cpuid()
+  p->trapframe->kernel_hartid = r_tp(); // cpuid()에 필요한 하트 식별자
 
-  // set up the registers that trampoline.S's sret will use
-  // to get to user space.
+  // trampoline.S의 sret이 복원할 권한 수준과 인터럽트 상태를 정한다.
 
-  // set S Previous Privilege mode to User.
+  // 나머지 비트는 유지한다.
   unsigned long x = r_sstatus();
-  x &= ~SSTATUS_SPP; // clear SPP to 0 for user mode
-  x |= SSTATUS_SPIE; // enable interrupts in user mode
+  x &= ~SSTATUS_SPP; // U 모드로 복귀
+  x |= SSTATUS_SPIE; // sret이 SPIE를 SIE로 복사
   w_sstatus(x);
 
-  // set S Exception Program Counter to the saved user pc.
+  // sret이 이어서 실행할 사용자 명령어의 주소다.
   w_sepc(p->trapframe->epc);
 }
 
-// interrupts and exceptions from kernel code go here via kernelvec,
-// on whatever the current kernel stack is.
+// 커널에서 발생한 트랩은 kernelvec를 거쳐 현재 커널 스택에서 처리한다.
 void
 kerneltrap()
 {
@@ -147,22 +144,24 @@ kerneltrap()
     panic("kerneltrap: interrupts enabled");
 
   if ((which_dev = devintr()) == 0) {
-    // interrupt or trap from an unknown source
+    // 커널이 처리할 수 없는 트랩이므로 원인과 발생 위치를 출력한다.
     printk("scause=0x%lx sepc=0x%lx stval=0x%lx\n", scause, r_sepc(),
            r_stval());
     panic("kerneltrap");
   }
 
-  // give up the CPU if this is a timer interrupt.
+  // 타이머 인터럽트라도 스케줄러 자체가 실행 중이면 양보할 프로세스가 없다.
   if (which_dev == 2 && myproc() != 0)
     yield();
 
-  // the yield() may have caused some traps to occur,
-  // so restore trap registers for use by kernelvec.S's sepc instruction.
+  // yield()로 다른 프로세스가 실행되는 동안 트랩 레지스터가 바뀔 수 있다.
+  // kernelvec의 sret이 중단된 커널 코드로 돌아가도록 원래 값을 복원한다.
   w_sepc(sepc);
   w_sstatus(sstatus);
 }
 
+// 모든 하트가 타이머를 받지만 ticks는 0번 하트만 늘린다.
+// 그래야 하트 수가 달라져도 pause와 uptime이 세는 시간이 일정하다.
 void
 clockintr()
 {
@@ -173,26 +172,22 @@ clockintr()
     release(&tickslock);
   }
 
-  // ask for the next timer interrupt. this also clears
-  // the interrupt request. 1000000 is about a tenth
-  // of a second.
+  // 비교 시각을 미래로 옮겨 현재 요청을 해제하고 다음 틱을 예약한다.
+  // QEMU virt의 시간 카운터에서 1,000,000은 약 0.1초다.
   w_stimecmp(r_time() + 1000000);
 }
 
-// check if it's an external interrupt or software interrupt,
-// and handle it.
-// returns 2 if timer interrupt,
-// 1 if other device,
-// 0 if not recognized.
+// scause의 최상위 비트와 원인 번호로 인터럽트를 구분한다.
+// 타이머면 2, 외부 장치면 1, 여기서 처리하지 못한 트랩이면 0을 반환한다.
 int
 devintr()
 {
   uint64 scause = r_scause();
 
   if (scause == 0x8000000000000009L) {
-    // this is a supervisor external interrupt, via PLIC.
+    // PLIC를 통해 전달된 S 모드 외부 인터럽트다.
 
-    // irq indicates which device interrupted.
+    // 처리할 요청 하나를 가져온다. irq가 0이면 현재 맡을 요청이 없다.
     int irq = plic_claim();
 
     if (irq == UART0_IRQ) {
@@ -203,15 +198,13 @@ devintr()
       printk("unexpected interrupt irq=%d\n", irq);
     }
 
-    // the PLIC allows each device to raise at most one
-    // interrupt at a time; tell the PLIC the device is
-    // now allowed to interrupt again.
+    // 처리가 끝났음을 알려야 PLIC가 같은 장치의 다음 요청을 전달할 수 있다.
     if (irq)
       plic_complete(irq);
 
     return 1;
   } else if (scause == 0x8000000000000005L) {
-    // timer interrupt.
+    // S 모드 타이머 인터럽트는 PLIC를 거치지 않는다.
     clockintr();
     return 2;
   } else {

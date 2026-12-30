@@ -7,21 +7,21 @@
 #include "syscall.h"
 #include "defs.h"
 
-// Fetch the uint64 at addr from the current process.
+// 현재 프로세스의 사용자 주소 addr에서 64비트 값 하나를 읽어 *ip에 넣는다.
 int
 fetchaddr(uint64 addr, uint64 *ip)
 {
   struct proc *p = myproc();
   if (addr >= p->sz ||
-      addr + sizeof(uint64) > p->sz) // both tests needed, in case of overflow
+      addr + sizeof(uint64) > p->sz) // 덧셈이 넘칠 수 있어 둘 다 검사한다.
     return -1;
   if (copyin(p->pagetable, p->sz, (char *)ip, addr, sizeof(*ip)) != 0)
     return -1;
   return 0;
 }
 
-// Fetch the nul-terminated string at addr from the current process.
-// Returns length of string, not including nul, or -1 for error.
+// 사용자 문자열을 널 문자까지 복사한다.
+// 성공하면 널 문자를 뺀 길이, 실패하면 -1을 반환한다.
 int
 fetchstr(uint64 addr, char *buf, int max)
 {
@@ -31,6 +31,7 @@ fetchstr(uint64 addr, char *buf, int max)
   return strlen(buf);
 }
 
+// 트램펄린이 저장한 a0~a5에서 0부터 세는 n번째 인자를 꺼낸다.
 static uint64
 argraw(int n)
 {
@@ -53,25 +54,23 @@ argraw(int n)
   return -1;
 }
 
-// Fetch the nth 32-bit system call argument.
+// n번째 인자를 32비트 정수로 해석한다.
 void
 argint(int n, int *ip)
 {
   *ip = argraw(n);
 }
 
-// Retrieve an argument as a pointer.
-// Doesn't check for legality, since
-// copyin/copyout will do that.
+// n번째 인자를 사용자 주소로 가져온다. 실제 접근 가능 여부는
+// 복사할 범위와 방향을 아는 copyin()이나 copyout()이 검사한다.
 void
 argaddr(int n, uint64 *ip)
 {
   *ip = argraw(n);
 }
 
-// Fetch the nth word-sized system call argument as a null-terminated string.
-// Copies into buf, at most max.
-// Returns string length if OK (not including nul), -1 if error.
+// n번째 인자가 가리키는 문자열을 최대 max바이트까지 복사한다.
+// 널 문자를 제외한 길이를 반환하며 복사에 실패하면 -1을 반환한다.
 int
 argstr(int n, char *buf, int max)
 {
@@ -80,7 +79,7 @@ argstr(int n, char *buf, int max)
   return fetchstr(addr, buf, max);
 }
 
-// Prototypes for the functions that handle system calls.
+// 시스템 호출 처리 함수는 트랩 프레임에서 인자를 읽고 64비트 결과를 반환한다.
 extern uint64 sys_fork(void);
 extern uint64 sys_exit(void);
 extern uint64 sys_wait(void);
@@ -104,8 +103,7 @@ extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
 
-// An array mapping syscall numbers from syscall.h
-// to the function that handles the system call.
+// syscall.h의 번호를 배열 인덱스로 사용해 처리 함수를 찾는다.
 static uint64 (*syscalls[])(void) = {
   // clang-format off
   [SYS_fork]    = sys_fork,
@@ -133,6 +131,8 @@ static uint64 (*syscalls[])(void) = {
   // clang-format on
 };
 
+// usertrap()에서 ecall을 확인한 뒤 호출한다.
+// 범위를 벗어나거나 비어 있는 번호는 거부한다.
 void
 syscall(void)
 {
@@ -141,8 +141,7 @@ syscall(void)
 
   num = p->trapframe->a7;
   if (num > 0 && num < NELEM(syscalls) && syscalls[num]) {
-    // Use num to lookup the system call function for num, call it,
-    // and store its return value in p->trapframe->a0
+    // 사용자 프로그램이 복귀 직후 결과를 읽을 수 있도록 저장된 a0를 갱신한다.
     p->trapframe->a0 = syscalls[num]();
   } else {
     printk("%d %s: unknown sys call %d\n", p->pid, p->name, num);

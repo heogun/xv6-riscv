@@ -3,12 +3,14 @@
 #include "kernel/fcntl.h"
 #include "user/user.h"
 
-// Create an orphaned directory and check if test-xv6.py recovers it.
+// 현재 작업 디렉터리의 이름을 지워 고립된 디렉터리를 만든다.
+// test-xv6.py가 강제 종료 후 재부팅해 커널의 아이노드 회수를 확인한다.
 
 #define BUFSZ 500
 
 char buf[BUFSZ];
 
+// chdir로 참조를 유지한 채 부모 디렉터리에 있는 dd 항목만 지운다.
 int
 main(int argc, char **argv)
 {
@@ -29,7 +31,7 @@ main(int argc, char **argv)
     exit(1);
   }
   printf("wait for kill and reclaim\n");
-  // sit around until killed
+  // 정상 종료하면 참조가 풀리므로 테스트가 QEMU를 멈출 때까지 기다린다.
   for (;;)
     pause(1000);
 }
