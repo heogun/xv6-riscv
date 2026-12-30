@@ -1,22 +1,170 @@
-xv6 is a re-implementation of Dennis Ritchie's and Ken Thompson's Unix
-Version 6 (v6).  xv6 loosely follows the structure and style of v6,
-but is implemented for a modern RISC-V multiprocessor using ANSI C.
+xv6-riscv 한글 주석판
+=====================
 
-ACKNOWLEDGMENTS
+xv6는 데니스 리치와 켄 톰프슨이 만든 유닉스 제6판(V6)을 다시 구현한
+교육용 운영체제다. V6의 구조와 코딩 스타일을 따르며, 현대적인 RISC-V
+다중 프로세서에서 동작하도록 ANSI C로 작성했다.
 
-xv6 is inspired by John Lions's Commentary on UNIX 6th Edition (Peer
-to Peer Communications; ISBN: 1-57398-013-7; 1st edition (June 14,
-2000)).  See also https://pdos.csail.mit.edu/6.1810/, which provides
-pointers to on-line resources for v6.
+이 저장소의 ko-comments 브랜치에서는 커널과 사용자 프로그램의 동작을
+한글 주석으로 설명한다. 처음에는 셸에서 echo hi를 실행하고, 두 글자가
+어떻게 사용자 프로그램에서 커널을 거쳐 화면에 도착하는지 따라가 보자.
 
-The following people have made contributions: Russ Cox (context switching,
-locking), Cliff Frey (MP), Xiao Yu (MP), Nickolai Zeldovich, and Austin
-Clements.
+원본  https://github.com/mit-pdos/xv6-riscv
+강의  https://pdos.csail.mit.edu/6.1810/
 
-We are also grateful for the bug reports and patches contributed by
+
+빌드와 실행
+-----------
+
+1. 리눅스 터미널에서 도구를 설치한다.
+
+   아래 명령은 Ubuntu 26.04 기준이다. Windows에서는 WSL의 Ubuntu
+   터미널을 열고 리눅스 홈 디렉터리에서 시작하면 된다.
+
+   sudo apt update
+   sudo apt install git build-essential perl bc python3 \
+     gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf qemu-system-riscv
+
+   호스트의 gcc는 디스크 이미지 생성 도구인 mkfs를 빌드한다.
+   RISC-V용 GCC와 binutils는 커널과 사용자 프로그램을 빌드한다.
+   다른 환경에서는 아래 RISC-V GNU 도구 모음의 Newlib 버전과
+   riscv64-softmmu를 지원하는 QEMU 7.2 이상을 PATH에 추가한다.
+
+   https://github.com/riscv/riscv-gnu-toolchain
+
+   다음 두 명령으로 실제 사용할 도구의 버전을 확인할 수 있다.
+
+   riscv64-unknown-elf-gcc --version
+   qemu-system-riscv64 --version
+
+2. 소스를 받고 QEMU를 실행한다.
+
+   git clone -b ko-comments https://github.com/heogun/xv6-riscv.git
+   cd xv6-riscv
+   make qemu
+
+   이미 소스를 받았다면 저장소 최상위에서 make qemu만 실행한다.
+   커널(kernel/kernel)과 루트 파일 시스템 이미지(fs.img)를 만든 뒤
+   같은 터미널에서 xv6가 부팅된다. 빌드만 하려면 다음 명령을 쓴다.
+
+   make kernel/kernel fs.img
+
+3. xv6 셸에서 명령을 실행한다.
+
+   화면에 "init: starting sh"와 $가 보이면 아래 명령을 한 줄씩 입력한다.
+   $는 셸이 표시하는 프롬프트다.
+
+   ls
+   echo hi
+   echo hi | wc
+   wc README
+
+   echo hi는 hi와 줄바꿈을 출력한다. 여기에 파이프를 연결하면 wc가
+   그 출력을 읽는다. 결과 1 1 3은 한 줄, 한 단어, 세 바이트를 뜻한다.
+   wc README는 이 문서를 읽어 같은 방식으로 센다. 한글은 UTF-8에서
+   여러 바이트를 차지하므로 바이트 수와 글자 수가 다르다.
+
+4. QEMU를 끝내고 호스트로 돌아간다.
+
+   Ctrl+A를 누르고 두 키에서 손을 뗀 다음 x를 누른다.
+   프로세서 하나로 다시 실행하려면 호스트에서 make CPUS=1 qemu를 쓴다.
+   기본값은 3개다.
+
+
+테스트와 디스크 이미지
+----------------------
+
+이 README와 사용자 프로그램은 빌드할 때 fs.img에 들어간다.
+아래 검사는 실행 전에 fs.img를 새로 만든다. make clean도 이미지를
+삭제한다. xv6 안에서 만든 파일을 보존하려면 먼저 QEMU를 종료하고
+호스트에서 fs.img를 별도 이름으로 복사해 둔다.
+
+호스트의 저장소 최상위에서 필요한 검사를 하나씩 실행한다.
+
+   python3 test-xv6.py -q usertests   # 빠른 사용자 프로그램 검사
+   python3 test-xv6.py usertests      # 전체 사용자 프로그램 검사
+   python3 test-xv6.py crash          # 강제 종료 후 파일 시스템 복구 검사
+
+usertests가 모두 통과하면 ALL TESTS PASSED가 출력된다.
+
+
+소스 코드 읽는 순서
+-------------------
+
+1. 셸 프롬프트가 나오기까지
+
+   kernel/entry.S의 _entry에서 CPU마다 쓸 스택을 정한다.
+   kernel/start.c의 start가 머신 모드에서 슈퍼바이저 모드로 전환하고,
+   kernel/main.c의 main이 메모리와 장치를 초기화한다.
+   kernel/proc.c에서 userinit, scheduler, forkret을 차례로 찾는다.
+   첫 프로세스가 kernel/exec.c의 kexec로 /init을 불러오면
+   user/init.c가 콘솔을 열고 셸을 시작한다.
+
+2. echo hi를 누가 실행할까?
+
+   user/sh.c에서 main, parsecmd, runcmd를 따라간다.
+   셸이 자식 프로세스를 만들고 exec로 echo를 실행하는 지점을 찾는다.
+   user/echo.c는 첫 번째 인자 hi와 줄바꿈을 따로 write한다.
+   두 호출의 첫 인자 1은 user/init.c에서 준비한 표준 출력이다.
+
+3. write가 커널에 들어가는 길
+
+   user/usys.pl이 빌드 중에 만드는 user/usys.S에서 write를 찾는다.
+   a7에 호출 번호를 넣고 ecall을 실행하면 kernel/trampoline.S의
+   uservec가 사용자 레지스터를 저장한다. kernel/trap.c의 usertrap과
+   kernel/syscall.c의 syscall을 거쳐 kernel/sysfile.c의 sys_write가
+   호출된다. 이제 kernel/file.c의 filewrite에서 출력 대상을 확인한다.
+
+4. 같은 write가 화면과 파이프로 갈라지는 곳
+
+   echo hi의 표준 출력은 콘솔이다. filewrite의 FD_DEVICE 분기에서
+   장치 표를 거쳐 kernel/console.c의 consolewrite와 kernel/uart.c의
+   uartwrite로 이어진다.
+
+   echo hi | wc에서는 user/sh.c의 PIPE 분기가 표준 출력을 바꾼다.
+   이번에는 FD_PIPE 분기에서 kernel/pipe.c의 pipewrite로 들어간다.
+   반대편의 user/wc.c가 입력을 다 읽고 멈추는 조건을 살펴본다.
+   쓰기 쪽을 모두 닫아야 읽기 쪽에서 파일 끝을 볼 수 있는 이유가
+   piperead에 나온다.
+
+5. 프로세스가 기다리는 동안
+
+   kernel/proc.h에서 프로세스 상태와 문맥을 먼저 확인한다.
+   빈 파이프를 읽는 쪽이 sleep_prepare와 sleep으로 잠들고, 쓰는 쪽이
+   wakeup으로 깨우는 과정을 kernel/pipe.c와 kernel/proc.c에서 찾는다.
+   kernel/swtch.S는 실행을 재개할 때 필요한 레지스터를 보여 준다.
+   잠금의 역할은 kernel/spinlock.c와 kernel/sleeplock.c에서 비교한다.
+
+6. 메모리와 파일 시스템으로 넓히기
+
+   메모리는 kernel/kalloc.c의 물리 페이지 할당에서 출발한다.
+   kernel/vm.c의 walk, mappages, copyin을 읽고 사용자 주소에서
+   커널로 데이터를 가져올 때 페이지 경계를 어떻게 처리하는지 살펴본다.
+
+   wc README의 읽기 경로는 kernel/file.c의 fileread에서 시작해
+   kernel/fs.c의 readi와 kernel/bio.c의 bread로 이어진다.
+   블록이 캐시에 없으면 kernel/virtio_disk.c에서 디스크에 요청한다.
+   쓰기 경로는 kernel/log.c의 begin_op, end_op, commit을 따라간다.
+   디스크의 초기 모습은 mkfs/mkfs.c에서 확인할 수 있다.
+
+
+프로젝트 배경과 감사의 글
+-------------------------
+
+xv6는 존 라이언스의 책 Commentary on UNIX 6th Edition에서 영감을
+받았다(Peer to Peer Communications, 2000년 6월 14일 초판,
+ISBN 1-57398-013-7). 위 MIT 6.1810 강의 페이지에는 V6를 공부할 때
+참고할 수 있는 온라인 자료도 소개되어 있다.
+
+Russ Cox는 문맥 교환과 잠금 구현에, Cliff Frey와 Xiao Yu는 다중
+프로세서 지원에 기여했다. Nickolai Zeldovich와 Austin Clements도
+프로젝트에 기여했다.
+
+버그를 보고하고 패치를 보내 준 다음 분들께도 감사드린다.
+
 Abhinavpatel00, Takahiro Aoyagi, Marcelo Arroyo, Hirbod Behnam, Silas
 Boyd-Wickizer, Anton Burtsev, carlclone, Ian Chen, clivezeng, Dan
-Cross, Cody Cutler, Mike CAT, Tej Chajed, Asami Doi,Wenyang Duan,
+Cross, Cody Cutler, Mike CAT, Tej Chajed, Asami Doi, Wenyang Duan,
 echtwerner, eyalz800, Nelson Elhage, Saar Ettinger, Alice Ferrazzi,
 Nathaniel Filardo, flespark, Peter Froehlich, Yakir Goaron, Shivam
 Handa, Matt Harvey, Bryan Henry, jaichenhengjie, Jim Huang, Matúš
@@ -31,18 +179,15 @@ Sehayek, Yongming Shen, Fumiya Shigemitsu, snoire, Taojie, Cam Tenny,
 tyfkda, Warren Toomey, Stephen Tu, Alissa Tung, Rafael Ubal, unicornx,
 Amane Uehara, Pablo Ventura, Luc Videau, Xi Wang, WaheedHafez, Keiichi
 Watanabe, Lucas Wolf, Nicolas Wolovick, wxdao, Grant Wu, x653, Andy
-Zhang, Jindong Zhang, Icenowy Zheng, ZhUyU1997, and Zou Chang Wei.
+Zhang, Jindong Zhang, Icenowy Zheng, ZhUyU1997, Zou Chang Wei.
 
-ERROR REPORTS
 
-Please send errors and suggestions to Frans Kaashoek and Robert Morris
-(kaashoek,rtm@mit.edu).  The main purpose of xv6 is as a teaching
-operating system for MIT's 6.1810, so we are more interested in
-simplifications and clarifications than new features.
+오류 보고와 제안
+----------------
 
-BUILDING AND RUNNING XV6
+원본 xv6의 오류와 개선 의견은 Frans Kaashoek(kaashoek@mit.edu)과
+Robert Morris(rtm@mit.edu)에게 보낼 수 있다. xv6는 MIT 6.1810의
+교육용 운영체제이므로, 원본 프로젝트는 코드를 단순하게 만들고
+설명을 명확히 하는 개선을 우선한다.
 
-You will need a RISC-V "newlib" tool chain from
-https://github.com/riscv/riscv-gnu-toolchain, and qemu compiled for
-riscv64-softmmu.  Once they are installed, and in your shell
-search path, you can run "make qemu".
+저작권과 이용 조건은 LICENSE 파일에 있다.
